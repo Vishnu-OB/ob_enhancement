@@ -1,0 +1,26 @@
+{
+ "creation": "2026-12-02 12:00:00.000000",
+ "doctype": "Page",
+ "icon": "git-branch",
+ "idx": 0,
+ "modified": "2026-12-02 14:05:00.000000",
+ "modified_by": "Administrator",
+ "module": "Ob Enhancement",
+ "name": "visual-bom-designer",
+ "owner": "Administrator",
+ "page_name": "visual-bom-designer",
+ "roles": [
+  {
+   "role": "System Manager"
+  },
+  {
+   "role": "Manufacturing Manager"
+  },
+  {
+   "role": "Manufacturing User"
+  }
+ ],
+ "standard": "Yes",
+ "title": "Visual BOM Designer",
+ "type": "Frappe UI"
+}

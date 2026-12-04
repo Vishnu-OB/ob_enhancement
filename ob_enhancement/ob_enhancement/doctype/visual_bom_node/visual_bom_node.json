@@ -1,0 +1,198 @@
+{
+ "actions": [],
+ "creation": "2026-12-02 12:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "node_id",
+  "node_type",
+  "node_label",
+  "parent_node",
+  "column_break_basic",
+  "item_code",
+  "item_name",
+  "qty",
+  "uom",
+  "warehouse",
+  "section_break_costing",
+  "rate",
+  "amount",
+  "generated_bom",
+  "scrap_items_json",
+  "section_break_operation",
+  "operation",
+  "workstation",
+  "time_in_mins",
+  "operating_cost",
+  "section_break_layout",
+  "pos_x",
+  "pos_y",
+  "is_collapsed",
+  "is_expanded_details"
+ ],
+ "fields": [
+  {
+   "fieldname": "node_id",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Node ID",
+   "reqd": 1
+  },
+  {
+   "default": "Raw Material",
+   "fieldname": "node_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Node Type",
+   "options": "Finished Good\nSub-BOM\nOperation\nRaw Material\nBy-Product\nScrap",
+   "reqd": 1
+  },
+  {
+   "fieldname": "node_label",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Node Name"
+  },
+  {
+   "fieldname": "parent_node",
+   "fieldtype": "Data",
+   "label": "Parent Node ID"
+  },
+  {
+   "fieldname": "column_break_basic",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "item_code",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Item",
+   "options": "Item"
+  },
+  {
+   "fetch_from": "item_code.item_name",
+   "fieldname": "item_name",
+   "fieldtype": "Data",
+   "label": "Item Name",
+   "read_only": 1
+  },
+  {
+   "default": "1",
+   "fieldname": "qty",
+   "fieldtype": "Float",
+   "in_list_view": 1,
+   "label": "Quantity"
+  },
+  {
+   "fieldname": "uom",
+   "fieldtype": "Link",
+   "label": "UOM",
+   "options": "UOM"
+  },
+  {
+   "fieldname": "warehouse",
+   "fieldtype": "Link",
+   "label": "Warehouse",
+   "options": "Warehouse"
+  },
+  {
+   "fieldname": "section_break_costing",
+   "fieldtype": "Section Break",
+   "label": "Costing & BOM"
+  },
+  {
+   "fieldname": "rate",
+   "fieldtype": "Currency",
+   "label": "Unit Price"
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "label": "Amount",
+   "read_only": 1
+  },
+  {
+   "fieldname": "generated_bom",
+   "fieldtype": "Link",
+   "label": "Generated BOM",
+   "options": "BOM",
+   "read_only": 1
+  },
+  {
+   "fieldname": "scrap_items_json",
+   "fieldtype": "Small Text",
+   "label": "Scrap & By-Products JSON"
+  },
+  {
+   "fieldname": "section_break_operation",
+   "fieldtype": "Section Break",
+   "label": "Operation Details"
+  },
+  {
+   "fieldname": "operation",
+   "fieldtype": "Link",
+   "label": "Operation",
+   "options": "Operation"
+  },
+  {
+   "fieldname": "workstation",
+   "fieldtype": "Link",
+   "label": "Workstation",
+   "options": "Workstation"
+  },
+  {
+   "default": "0",
+   "fieldname": "time_in_mins",
+   "fieldtype": "Float",
+   "label": "Time (mins)"
+  },
+  {
+   "default": "0",
+   "fieldname": "operating_cost",
+   "fieldtype": "Currency",
+   "label": "Operating Cost"
+  },
+  {
+   "fieldname": "section_break_layout",
+   "fieldtype": "Section Break",
+   "label": "Canvas Layout"
+  },
+  {
+   "default": "0",
+   "fieldname": "pos_x",
+   "fieldtype": "Float",
+   "label": "Position X"
+  },
+  {
+   "default": "0",
+   "fieldname": "pos_y",
+   "fieldtype": "Float",
+   "label": "Position Y"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_collapsed",
+   "fieldtype": "Check",
+   "label": "Collapse Children"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_expanded_details",
+   "fieldtype": "Check",
+   "label": "Expand Details"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-02 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Ob Enhancement",
+ "name": "Visual BOM Node",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}
