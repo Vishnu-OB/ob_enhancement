@@ -171,15 +171,15 @@
    "fieldname": "nodes",
    "fieldtype": "Table",
    "label": "Nodes",
-   "options": "Visual BOM Node"
+   "options": "BOM Node"
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-07 12:45:00.000000",
+ "modified": "2026-12-07 17:46:00.000000",
  "modified_by": "Administrator",
  "module": "Ob Enhancement",
- "name": "Visual BOM Builder",
+ "name": "BOM Builder",
  "naming_rule": "Expression",
  "owner": "Administrator",
  "permissions": [

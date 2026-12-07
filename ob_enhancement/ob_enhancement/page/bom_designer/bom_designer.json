@@ -3,12 +3,12 @@
  "doctype": "Page",
  "icon": "git-branch",
  "idx": 0,
- "modified": "2026-12-02 14:05:00.000000",
+ "modified": "2026-12-07 17:35:00.000000",
  "modified_by": "Administrator",
  "module": "Ob Enhancement",
- "name": "visual-bom-designer",
+ "name": "bom-designer",
  "owner": "Administrator",
- "page_name": "visual-bom-designer",
+ "page_name": "bom-designer",
  "roles": [
   {
    "role": "System Manager"
@@ -21,6 +21,6 @@
   }
  ],
  "standard": "Yes",
- "title": "Visual BOM Designer",
+ "title": "BOM Designer",
  "type": "Frappe UI"
 }

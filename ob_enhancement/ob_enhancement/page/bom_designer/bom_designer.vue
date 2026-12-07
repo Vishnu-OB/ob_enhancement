@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from "vue";
 import { Avatar, Badge, Button, Checkbox, Divider, Dropdown, FormControl, FormLabel, ItemListRow, Select, TabButtons, TextInput, Tooltip } from "frappe-ui";
-import ChartCanvas from "../../../../../hrms/hrms/hr/page/organizational_chart/components/ChartCanvas.vue";
+import ChartCanvas from "./components/ChartCanvas.vue";
 import BomTreeNode from "./components/BomTreeNode.vue";
 import LinkField from "./components/LinkField.vue";
 
@@ -14,7 +14,7 @@ const emit = defineEmits(["title", "actions"]);
 
 const frappe = window.frappe;
 const __ = window.__;
-const API = "ob_enhancement.ob_enhancement.doctype.visual_bom_builder.visual_bom_builder";
+const API = "ob_enhancement.ob_enhancement.doctype.bom_builder.bom_builder";
 
 const canvas = ref(null);
 const root_el = ref(null);
@@ -224,7 +224,7 @@ function format_curr(val) {
 }
 
 async function load_builders() {
-	builders.value = await frappe.db.get_list("Visual BOM Builder", {
+	builders.value = await frappe.db.get_list("BOM Builder", {
 		fields: ["name", "title", "finished_good", "status"],
 		order_by: "modified desc",
 		limit: 50,
@@ -266,7 +266,7 @@ async function load_builder(name) {
 async function on_select_builder(name) {
 	if (!name || name === builder_name.value) return;
 	await load_builder(name);
-	frappe.set_route("visual-bom-designer", name);
+	frappe.set_route("bom-designer", name);
 }
 
 const all_expanded = computed(() => {
@@ -706,7 +706,7 @@ function generate_boms(submit = false) {
 
 function open_new_dialog() {
 	const d = new frappe.ui.Dialog({
-		title: __("New Visual BOM Design"),
+		title: __("New BOM Design"),
 		fields: [
 			{ fieldtype: "Data", fieldname: "title", label: __("Design Title") },
 			{ fieldtype: "Link", fieldname: "finished_good", label: __("Finished Good"), options: "Item", reqd: 1 },
@@ -717,13 +717,13 @@ function open_new_dialog() {
 		primary_action_label: __("Create"),
 		primary_action: async (vals) => {
 			const doc = await frappe.xcall("frappe.client.insert", {
-				doc: { doctype: "Visual BOM Builder", ...vals },
+				doc: { doctype: "BOM Builder", ...vals },
 			});
 			if (doc?.name) {
 				d.hide();
 				await load_builders();
 				await load_builder(doc.name);
-				frappe.set_route("visual-bom-designer", doc.name);
+				frappe.set_route("bom-designer", doc.name);
 			}
 		},
 	});
@@ -767,7 +767,7 @@ function on_window_focus() {
 }
 
 onMounted(async () => {
-	emit("title", __("Visual BOM Designer"));
+	emit("title", __("BOM Designer"));
 	window.addEventListener("focus", on_window_focus);
 	await Promise.all([load_builders(), load_catalog()]);
 	if (props.route?.[1]) {
@@ -937,7 +937,7 @@ onBeforeUnmount(() => {
 						<Select
 							:modelValue="builder_name || ''"
 							:options="builder_options"
-							:placeholder="__('Find a Visual BOM Builder...')"
+							:placeholder="__('Find a BOM Builder...')"
 							class="w-64"
 							@pointerdown.stop
 							@update:modelValue="(v) => v && on_select_builder(v)"
@@ -964,8 +964,8 @@ onBeforeUnmount(() => {
 				</ChartCanvas>
 
 				<div v-else class="flex h-full flex-col items-center justify-center gap-3 text-sm text-ink-gray-5">
-					<div>{{ __("Select an existing Visual BOM Builder or create a new design.") }}</div>
-					<Button :label="__('Create Visual BOM')" variant="solid" @click="open_new_dialog" />
+					<div>{{ __("Select an existing BOM Builder or create a new design.") }}</div>
+					<Button :label="__('Create BOM Design')" variant="solid" @click="open_new_dialog" />
 				</div>
 			</div>
 
@@ -1293,7 +1293,7 @@ onBeforeUnmount(() => {
 
 					<template v-else-if="drawer_tab === 'cost_config'">
 						<div v-if="!builder" class="text-xs text-ink-gray-5">
-							{{ __("Load a Visual BOM Builder design to edit BOM cost configuration.") }}
+							{{ __("Load a BOM Builder design to edit BOM cost configuration.") }}
 						</div>
 						<div v-else class="space-y-3 text-xs">
 							<div class="space-y-1">

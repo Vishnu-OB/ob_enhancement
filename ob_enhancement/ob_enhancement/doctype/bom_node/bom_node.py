@@ -4,5 +4,5 @@
 from frappe.model.document import Document
 
 
-class VisualBOMNode(Document):
+class BOMNode(Document):
 	pass

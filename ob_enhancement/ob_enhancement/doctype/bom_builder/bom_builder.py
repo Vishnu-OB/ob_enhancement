@@ -26,7 +26,7 @@ COST_CONFIG_FIELDS = (
 )
 
 
-class VisualBOMBuilder(Document):
+class BOMBuilder(Document):
 	def validate(self):
 		if not self.company:
 			self.company = frappe.defaults.get_user_default("Company")
@@ -85,7 +85,7 @@ class VisualBOMBuilder(Document):
 				roots.append(row)
 
 		if len(roots) != 1:
-			frappe.throw(_("Visual BOM Builder must have exactly one Finished Good root node."))
+			frappe.throw(_("BOM Builder must have exactly one Finished Good root node."))
 
 		root = roots[0]
 		if root.parent_node:
@@ -360,8 +360,8 @@ def _resolve_stock(stock_map, item_code, source_warehouse=None):
 
 @frappe.whitelist()
 def get_enriched_graph(builder_name):
-	builder = frappe.get_doc("Visual BOM Builder", builder_name)
-	frappe.has_permission("Visual BOM Builder", "read", doc=builder, throw=True)
+	builder = frappe.get_doc("BOM Builder", builder_name)
+	frappe.has_permission("BOM Builder", "read", doc=builder, throw=True)
 
 	nodes = list(builder.nodes or [])
 	item_codes = list({n.item_code for n in nodes if n.item_code})
@@ -466,8 +466,8 @@ def get_enriched_graph(builder_name):
 
 @frappe.whitelist()
 def save_builder_nodes(builder_name, nodes, builder_fields=None):
-	builder = frappe.get_doc("Visual BOM Builder", builder_name)
-	frappe.has_permission("Visual BOM Builder", "write", doc=builder, throw=True)
+	builder = frappe.get_doc("BOM Builder", builder_name)
+	frappe.has_permission("BOM Builder", "write", doc=builder, throw=True)
 
 	if builder_fields:
 		fields_dict = json.loads(builder_fields) if isinstance(builder_fields, str) else builder_fields
@@ -529,8 +529,8 @@ def save_builder_nodes(builder_name, nodes, builder_fields=None):
 
 @frappe.whitelist()
 def validate_design(builder_name):
-	builder = frappe.get_doc("Visual BOM Builder", builder_name)
-	frappe.has_permission("Visual BOM Builder", "write", doc=builder, throw=True)
+	builder = frappe.get_doc("BOM Builder", builder_name)
+	frappe.has_permission("BOM Builder", "write", doc=builder, throw=True)
 	result = _run_design_validation(builder)
 	if result["valid"] and builder.status == "Draft":
 		builder.status = "Validated"
@@ -619,8 +619,8 @@ def _run_design_validation(builder):
 
 @frappe.whitelist()
 def generate_boms(builder_name, submit_boms=0):
-	builder = frappe.get_doc("Visual BOM Builder", builder_name)
-	frappe.has_permission("Visual BOM Builder", "write", doc=builder, throw=True)
+	builder = frappe.get_doc("BOM Builder", builder_name)
+	frappe.has_permission("BOM Builder", "write", doc=builder, throw=True)
 	frappe.has_permission("BOM", "create", throw=True)
 	if cint(submit_boms):
 		frappe.has_permission("BOM", "submit", throw=True)
@@ -800,7 +800,7 @@ def _collect_bom_children(bnode_id, children_map):
 @frappe.whitelist()
 def get_palette_catalog(search=""):
 	"""Fetch Items, active BOMs, and Operations for the drag-and-drop side palette."""
-	frappe.has_permission("Visual BOM Builder", "read", throw=True)
+	frappe.has_permission("BOM Builder", "read", throw=True)
 	item_filters = {"disabled": 0}
 	bom_filters = {"is_active": 1, "docstatus": ["<", 2]}
 	op_filters = {}
@@ -858,7 +858,7 @@ def get_item_stock_details(
 	generated_bom=None,
 ):
 	"""Fetch live Bin available/reserved stock and BOM-configured unit price for a single item node."""
-	frappe.has_permission("Visual BOM Builder", "read", throw=True)
+	frappe.has_permission("BOM Builder", "read", throw=True)
 	if not item_code:
 		return {}
 	item = _get_items_map([item_code]).get(item_code, {})

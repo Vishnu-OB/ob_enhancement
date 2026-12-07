@@ -1,6 +1,6 @@
 import { mountVueIsland } from "@framework/ui/island";
 
-import Page from "./visual_bom_designer.vue";
+import Page from "./bom_designer.vue";
 
 export const mount = (el, context) => {
 	if (window.frappe?.csrf_token && !window.csrf_token) {
