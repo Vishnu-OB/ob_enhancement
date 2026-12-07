@@ -63,6 +63,7 @@ const props = defineProps({
 	required: { type: Boolean, default: false },
 	disabled: { type: Boolean, default: false },
 	placeholder: { type: String, default: "" },
+	filters: { type: Object, default: null },
 });
 
 const model = defineModel({ type: String, default: "" });
@@ -77,10 +78,14 @@ async function fetch_options(txt = "") {
 	if (!props.doctype) return;
 	loading.value = true;
 	try {
-		const rows = await window.frappe.xcall("frappe.desk.search.search_link", {
+		const args = {
 			doctype: props.doctype,
 			txt: txt || "",
-		});
+		};
+		if (props.filters && Object.keys(props.filters).length) {
+			args.filters = JSON.stringify(props.filters);
+		}
+		const rows = await window.frappe.xcall("frappe.desk.search.search_link", args);
 		options.value = (rows || []).map((r) => ({
 			label: r.label || r.value,
 			value: r.value,

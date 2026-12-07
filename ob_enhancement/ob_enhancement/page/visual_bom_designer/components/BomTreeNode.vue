@@ -5,28 +5,36 @@ import { Avatar, Badge, Button, Dropdown } from "frappe-ui";
 const props = defineProps({
 	id: { type: String, required: true },
 	hideChildren: { type: Boolean, default: false },
+	horizontalChildren: { type: Boolean, default: false },
 });
 
 const chart = inject("bom_chart");
 const node = computed(() => chart.nodes_by_id.value[props.id]);
 const open = computed(() => chart.expanded.has(props.id));
 const children = computed(() => (open.value ? chart.children_map.value[props.id] || [] : []));
-const op_children = computed(() => children.value.filter((c) => c.node_type === "Operation"));
+const SECONDARY_TYPES = ["Co-Product", "By-Product", "Scrap", "Additional Finished Good"];
+
+const op_children = computed(() =>
+	children.value
+		.filter((c) => c.node_type === "Operation")
+		.sort((a, b) => (Number(a.sequence_id) || 0) - (Number(b.sequence_id) || 0)),
+);
 const other_children = computed(() => children.value.filter((c) => c.node_type !== "Operation"));
 
-// Collect non-op descendants of grouped operations so they still appear under the single OP node
+const has_ops_group = computed(() => op_children.value.length >= 1);
+const ops_open = computed(() => chart.ops_expanded.has(props.id));
+
+// Collect non-op descendants only while an operation is collapsed so expanded operations own their children
 const op_descendants = computed(() => {
 	const out = [];
 	for (const op of op_children.value) {
+		if (ops_open.value && chart.expanded.has(op.node_id)) continue;
 		for (const c of chart.children_map.value[op.node_id] || []) {
 			if (c.node_type !== "Operation") out.push(c);
 		}
 	}
 	return out;
 });
-
-const has_ops_group = computed(() => op_children.value.length >= 1);
-const ops_open = computed(() => chart.ops_expanded.has(props.id));
 
 const display_slots = computed(() => {
 	if (props.hideChildren) return [];
@@ -42,23 +50,38 @@ const display_slots = computed(() => {
 
 const child_count = computed(() => (chart.children_map.value[props.id] || []).length);
 const columns_view = computed(() => chart.layout.value === "columns");
+const horizontal = computed(() => props.horizontalChildren || columns_view.value);
 const is_selected = computed(() => chart.selected_id.value === props.id);
 const is_drop_target = computed(() => chart.hover_drop_id.value === props.id);
 
-const node_menu_options = computed(() => [
-	{ label: window.__("Add Raw Material"), icon: "lucide-plus", onClick: () => chart.add_child(node.value, "Raw Material") },
-	{ label: window.__("Add Operation"), icon: "lucide-plus", onClick: () => chart.add_child(node.value, "Operation") },
-	{ label: window.__("Add Sub-BOM"), icon: "lucide-plus", onClick: () => chart.add_child(node.value, "Sub-BOM") },
-	{ label: window.__("Add By-Product"), icon: "lucide-plus", onClick: () => chart.add_child(node.value, "By-Product") },
-	{ label: window.__("Add Scrap"), icon: "lucide-plus", onClick: () => chart.add_child(node.value, "Scrap") },
-]);
+const node_menu_options = computed(() => {
+	const secondary_items = SECONDARY_TYPES.map((t) => ({
+		label: window.__(`Add ${t}`),
+		icon: "lucide-plus",
+		onClick: () => chart.add_child(node.value, t),
+	}));
+	const items = [
+		{ label: window.__("Add Raw Material"), icon: "lucide-plus", onClick: () => chart.add_child(node.value, "Raw Material") },
+	];
+	if (node.value?.node_type !== "Operation" && !has_ops_group.value) {
+		items.push({ label: window.__("Add Operation"), icon: "lucide-plus", onClick: () => chart.add_child(node.value, "Operation") });
+	}
+	items.push(
+		{ label: window.__("Add Sub-BOM"), icon: "lucide-plus", onClick: () => chart.add_child(node.value, "Sub-BOM") },
+		...secondary_items,
+	);
+	return items;
+});
 
 const op_menu_options = computed(() => [
 	{ label: window.__("Add Raw Material"), icon: "lucide-plus", onClick: () => add_from_op_menu("Raw Material") },
 	{ label: window.__("Add Sub-BOM"), icon: "lucide-plus", onClick: () => add_from_op_menu("Sub-BOM") },
 	{ label: window.__("Add Operation"), icon: "lucide-plus", onClick: () => add_from_op_menu("Operation") },
-	{ label: window.__("Add By-Product"), icon: "lucide-plus", onClick: () => add_from_op_menu("By-Product") },
-	{ label: window.__("Add Scrap"), icon: "lucide-plus", onClick: () => add_from_op_menu("Scrap") },
+	...SECONDARY_TYPES.map((t) => ({
+		label: window.__(`Add ${t}`),
+		icon: "lucide-plus",
+		onClick: () => add_from_op_menu(t),
+	})),
 ]);
 
 const type_badge_theme = computed(() => {
@@ -68,7 +91,9 @@ const type_badge_theme = computed(() => {
 			return "blue";
 		case "Operation":
 			return "orange";
+		case "Co-Product":
 		case "By-Product":
+		case "Additional Finished Good":
 			return "green";
 		case "Scrap":
 			return "red";
@@ -78,7 +103,7 @@ const type_badge_theme = computed(() => {
 });
 
 const is_leaf_node = computed(() =>
-	["Raw Material", "By-Product", "Scrap"].includes(node.value?.node_type),
+	["Raw Material", ...SECONDARY_TYPES].includes(node.value?.node_type),
 );
 
 const status_dot_class = computed(() => {
@@ -99,7 +124,9 @@ const title = computed(
 const subtitle = computed(() => {
 	if (!node.value) return "";
 	if (node.value.node_type === "Operation") {
-		return `${node.value.workstation || "Operation"} · ${node.value.time_in_mins || 0}m`;
+		const seq = node.value.sequence_id ? `#${node.value.sequence_id} · ` : "";
+		const target = node.value.workstation || node.value.workstation_type || "Operation";
+		return `${seq}${target} · ${node.value.time_in_mins || 0}m`;
 	}
 	return `${node.value.qty || 0} ${node.value.uom || ""}`.trim();
 });
@@ -124,7 +151,7 @@ function add_from_op_menu(type) {
 </script>
 
 <template>
-	<div v-if="node" :class="columns_view ? 'flex items-start' : 'flex flex-col items-center'">
+	<div v-if="node" :class="horizontal ? 'flex items-start' : 'flex flex-col items-center'">
 		<div class="relative shrink-0">
 			<div class="flex items-start gap-2">
 				<!-- HRMS EmployeeCard-style Node with native badge -->
@@ -142,7 +169,7 @@ function add_from_op_menu(type) {
 					@pointerdown.stop="node.node_type !== 'Finished Good' && chart.start_pointer_drag({ kind: 'move_node', node_id: id, label: title }, $event)"
 				>
 					<span class="relative flex shrink-0">
-						<Avatar :label="title" size="lg" />
+						<Avatar :key="node.image || ''" :image="node.image || undefined" :label="title" size="lg" />
 						<span
 							v-if="node.node_type !== 'Operation'"
 							class="absolute -bottom-0.5 -end-0.5 rounded-full bg-surface-base p-0.5"
@@ -168,7 +195,10 @@ function add_from_op_menu(type) {
 				>
 					<template v-if="node.node_type === 'Operation'">
 						<div class="flex justify-between py-0.5"><span class="text-ink-gray-5">{{ __("Operation") }}</span><span class="font-medium">{{ node.operation || "-" }}</span></div>
+						<div class="flex justify-between py-0.5"><span class="text-ink-gray-5">{{ __("Seq. ID") }}</span><span class="font-medium">{{ node.sequence_id || "-" }}</span></div>
+						<div class="flex justify-between py-0.5"><span class="text-ink-gray-5">{{ __("WS Type") }}</span><span class="font-medium">{{ node.workstation_type || "-" }}</span></div>
 						<div class="flex justify-between py-0.5"><span class="text-ink-gray-5">{{ __("Workstation") }}</span><span class="font-medium">{{ node.workstation || "-" }}</span></div>
+						<div class="flex justify-between py-0.5"><span class="text-ink-gray-5">{{ __("Hour Rate") }}</span><span class="font-medium">{{ chart.format_curr(node.hour_rate) }}</span></div>
 						<div class="flex justify-between py-0.5"><span class="text-ink-gray-5">{{ __("Time") }}</span><span class="font-medium">{{ node.time_in_mins || 0 }} mins</span></div>
 						<div class="flex justify-between py-0.5"><span class="text-ink-gray-5">{{ __("Op. Cost") }}</span><span class="font-medium">{{ chart.format_curr(node.operating_cost) }}</span></div>
 					</template>
@@ -196,7 +226,7 @@ function add_from_op_menu(type) {
 			<div
 				v-if="!is_leaf_node || (child_count && !hideChildren)"
 				class="z-10 flex items-center gap-1"
-				:class="columns_view ? 'absolute start-full top-1/2 -ms-3 -translate-y-1/2 flex-col' : 'absolute left-1/2 top-full -mt-2 -translate-x-1/2'"
+				:class="horizontal ? 'absolute start-full top-1/2 -ms-3 -translate-y-1/2 flex-col' : 'absolute left-1/2 top-full -mt-2 -translate-x-1/2'"
 				@pointerdown.stop
 				@click.stop
 			>
@@ -218,14 +248,14 @@ function add_from_op_menu(type) {
 					class="!h-6 !px-1.5 shadow-xs"
 					style="background-color: #ffffff; opacity: 1;"
 					:label="!open ? String(child_count) : undefined"
-					:icon-right="open ? (columns_view ? 'lucide-chevron-left' : 'lucide-chevron-up') : (columns_view ? 'lucide-chevron-right' : 'lucide-chevron-down')"
+					:icon-right="open ? (horizontal ? 'lucide-chevron-left' : 'lucide-chevron-up') : (horizontal ? 'lucide-chevron-right' : 'lucide-chevron-down')"
 					@click="chart.toggle_expand(id)"
 				/>
 			</div>
 		</div>
 
-		<!-- Columns (Left-to-Right) Children -->
-		<div v-if="columns_view && display_slots.length" class="relative flex flex-col gap-6 ps-16">
+		<!-- Columns / Per-Operation Horizontal Children -->
+		<div v-if="horizontal && display_slots.length" class="relative flex flex-col gap-6 ps-16">
 			<span class="pointer-events-none absolute start-0 top-7 w-8 border-t border-outline-gray-3" />
 			<div v-for="(slot, index) in display_slots" :key="slot.key" class="relative">
 				<span v-if="index > 0" class="pointer-events-none absolute -start-8 border-s border-outline-gray-3" :class="spine_above(index)" />
@@ -268,7 +298,7 @@ function add_from_op_menu(type) {
 							<span v-if="opIdx < op_children.length - 1" class="pointer-events-none absolute -start-3 bottom-0 top-6 border-s border-outline-gray-3" />
 							<span v-if="opIdx > 0 && opIdx === op_children.length - 1" class="pointer-events-none absolute -start-3 top-3 h-3 w-3 rounded-es-[10px] border-b border-s border-outline-gray-3" />
 							<span v-else class="pointer-events-none absolute -start-3 top-6 w-3 border-t border-outline-gray-3" />
-							<BomTreeNode :id="op.node_id" :hide-children="true" />
+							<BomTreeNode :id="op.node_id" :horizontal-children="true" />
 						</div>
 					</div>
 				</div>
@@ -321,7 +351,7 @@ function add_from_op_menu(type) {
 								<span v-if="opIdx < op_children.length - 1" class="pointer-events-none absolute -start-3 bottom-0 top-6 border-s border-outline-gray-3" />
 								<span v-if="opIdx > 0 && opIdx === op_children.length - 1" class="pointer-events-none absolute -start-3 top-3 h-3 w-3 rounded-es-[10px] border-b border-s border-outline-gray-3" />
 								<span v-else class="pointer-events-none absolute -start-3 top-6 w-3 border-t border-outline-gray-3" />
-								<BomTreeNode :id="op.node_id" :hide-children="true" />
+								<BomTreeNode :id="op.node_id" :horizontal-children="true" />
 							</div>
 						</div>
 					</div>

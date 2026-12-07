@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from "vue";
-import { Avatar, Badge, Button, Dropdown, FormControl, FormLabel, ItemListRow, Select, TabButtons, TextInput } from "frappe-ui";
+import { Avatar, Badge, Button, Checkbox, Divider, Dropdown, FormControl, FormLabel, ItemListRow, Select, TabButtons, TextInput, Tooltip } from "frappe-ui";
 import ChartCanvas from "../../../../../hrms/hrms/hr/page/organizational_chart/components/ChartCanvas.vue";
 import BomTreeNode from "./components/BomTreeNode.vue";
 import LinkField from "./components/LinkField.vue";
@@ -57,17 +57,42 @@ const LAYOUTS = [
 	{ value: "columns", label: __("Left to right"), icon: "lucide-columns-3" },
 ];
 
+const SECONDARY_TYPES = ["Co-Product", "By-Product", "Scrap", "Additional Finished Good"];
+const SECONDARY_PALETTE_META = {
+	co_product: { node_type: "Co-Product", theme: "green" },
+	by_product: { node_type: "By-Product", theme: "green" },
+	scrap: { node_type: "Scrap", theme: "red" },
+	additional_fg: { node_type: "Additional Finished Good", theme: "green" },
+};
+const is_leaf_type = (t) => ["Raw Material", ...SECONDARY_TYPES].includes(t);
+const is_secondary_type = (t) => SECONDARY_TYPES.includes(t);
+
 const CATEGORIES = [
 	{ value: "raw_material", label: __("Raw Materials") },
 	{ value: "operation", label: __("Operations") },
 	{ value: "sub_bom", label: __("Sub-BOM") },
+	{ value: "co_product", label: __("Co-Product") },
 	{ value: "by_product", label: __("By-Product") },
 	{ value: "scrap", label: __("Scrap") },
+	{ value: "additional_fg", label: __("Additional FG") },
+];
+
+const RM_COST_OPTIONS = [
+	{ value: "Valuation Rate", label: __("Valuation Rate") },
+	{ value: "Last Purchase Rate", label: __("Last Purchase Rate") },
+	{ value: "Price List", label: __("Price List") },
+];
+
+const VALUATION_TYPE_OPTIONS = [
+	{ value: "Valuation Rate", label: __("Valuation Rate") },
+	{ value: "% of Component Cost", label: __("% of Component Cost") },
+	{ value: "Manual", label: __("Manual") },
 ];
 
 const DRAWER_TABS = [
-	{ value: "details", label: __("Node Details") },
+	{ value: "details", label: __("Details") },
 	{ value: "summary", label: __("Materials") },
+	{ value: "cost_config", label: __("Cost Config") },
 ];
 
 const SUB_BOM_TABS = computed(() => [
@@ -100,39 +125,42 @@ const palette_entries = computed(() => {
 				key: `bom:${b.name}`,
 				title: b.item_name || b.item,
 				subtitle: b.name,
+				image: b.image || "",
 				badge: b.uom || __("BOM"),
 				badge_theme: "blue",
-				payload: { kind: "catalog", node_type: "Sub-BOM", item_code: b.item, item_name: b.item_name || b.item, uom: b.uom || "", node_label: b.item_name || b.item, label: b.name },
+				payload: { kind: "catalog", node_type: "Sub-BOM", item_code: b.item, item_name: b.item_name || b.item, image: b.image || "", uom: b.uom || "", node_label: b.item_name || b.item, label: b.name },
 			}))
 			: catalog.items.map((it) => ({
 				key: `sub_item:${it.item_code}`,
 				title: it.item_name || it.item_code,
 				subtitle: it.item_code,
+				image: it.image || "",
 				badge: it.default_bom ? `${it.stock_uom} · BOM` : (it.stock_uom || __("Item")),
 				badge_theme: "blue",
-				payload: { kind: "catalog", node_type: "Sub-BOM", item_code: it.item_code, item_name: it.item_name || it.item_code, uom: it.stock_uom || "", unit_price: it.last_purchase_rate || 0, node_label: it.item_name || it.item_code, label: it.item_name || it.item_code },
+				payload: { kind: "catalog", node_type: "Sub-BOM", item_code: it.item_code, item_name: it.item_name || it.item_code, image: it.image || "", uom: it.stock_uom || "", node_label: it.item_name || it.item_code, label: it.item_name || it.item_code },
 			}));
 		return [blank, ...list];
 	}
-	if (palette_category.value === "by_product" || palette_category.value === "scrap") {
-		const node_type = palette_category.value === "by_product" ? "By-Product" : "Scrap";
-		const theme = palette_category.value === "by_product" ? "green" : "red";
+	const sec_meta = SECONDARY_PALETTE_META[palette_category.value];
+	if (sec_meta) {
 		return catalog.items.map((it) => ({
 			key: `${palette_category.value}:${it.item_code}`,
 			title: it.item_name || it.item_code,
 			subtitle: it.item_code,
-			badge: it.stock_uom || node_type,
-			badge_theme: theme,
-			payload: { kind: "catalog", node_type, item_code: it.item_code, item_name: it.item_name || it.item_code, uom: it.stock_uom || "", unit_price: it.last_purchase_rate || 0, node_label: it.item_name || it.item_code, label: it.item_name || it.item_code },
+			image: it.image || "",
+			badge: it.stock_uom || sec_meta.node_type,
+			badge_theme: sec_meta.theme,
+			payload: { kind: "catalog", node_type: sec_meta.node_type, item_code: it.item_code, item_name: it.item_name || it.item_code, image: it.image || "", uom: it.stock_uom || "", node_label: it.item_name || it.item_code, label: it.item_name || it.item_code },
 		}));
 	}
 	return raw_material_items.value.map((it) => ({
 		key: `raw_material:${it.item_code}`,
 		title: it.item_name || it.item_code,
 		subtitle: it.item_code,
+		image: it.image || "",
 		badge: it.stock_uom || __("Item"),
 		badge_theme: "gray",
-		payload: { kind: "catalog", node_type: "Raw Material", item_code: it.item_code, item_name: it.item_name || it.item_code, uom: it.stock_uom || "", unit_price: it.last_purchase_rate || 0, node_label: it.item_name || it.item_code, label: it.item_name || it.item_code },
+		payload: { kind: "catalog", node_type: "Raw Material", item_code: it.item_code, item_name: it.item_name || it.item_code, image: it.image || "", uom: it.stock_uom || "", node_label: it.item_name || it.item_code, label: it.item_name || it.item_code },
 	}));
 });
 
@@ -182,9 +210,7 @@ const valid_parent_options = computed(() =>
 	})),
 );
 
-const is_selected_leaf = computed(() =>
-	["Raw Material", "By-Product", "Scrap"].includes(selected_node.value?.node_type),
-);
+const is_selected_leaf = computed(() => is_leaf_type(selected_node.value?.node_type));
 
 const builder_options = computed(() =>
 	builders.value.map((b) => ({
@@ -228,7 +254,7 @@ async function load_builder(name) {
 	expanded.clear();
 	ops_expanded.clear();
 	for (const n of nodes.value) {
-		if (!n.is_collapsed) expanded.add(n.node_id);
+		if (n.node_type !== "Operation" && !n.is_collapsed) expanded.add(n.node_id);
 	}
 	if (switched || !selected_id.value || !nodes_by_id.value[selected_id.value]) {
 		selected_id.value = root_node.value?.node_id || null;
@@ -284,20 +310,34 @@ function toggle_expand(id) {
 	dirty.value = true;
 }
 
+async function refresh_node_rate_and_stock(node) {
+	if (!node || node.node_type === "Operation" || !node.item_code) return;
+	const b = builder.value || {};
+	const res = await frappe.xcall(`${API}.get_item_stock_details`, {
+		item_code: node.item_code,
+		qty: node.required_qty || node.qty || 1,
+		warehouse: node.warehouse || b.warehouse || "",
+		company: b.company || "",
+		rate: node.rate || 0,
+		buying_price_list: b.buying_price_list || "",
+		currency: b.currency || "",
+		rm_cost_as_per: b.rm_cost_as_per || "Valuation Rate",
+		conversion_rate: b.conversion_rate || 1,
+		plc_conversion_rate: b.plc_conversion_rate || 1,
+		set_rate_of_sub_assembly_item_based_on_bom: b.set_rate_of_sub_assembly_item_based_on_bom ?? 1,
+		node_type: node.node_type,
+		uom: node.uom || "",
+		valuation_type: node.valuation_type || "Valuation Rate",
+		cost_allocation_per: node.cost_allocation_per || 0,
+		generated_bom: node.generated_bom || "",
+	});
+	if (res) Object.assign(node, res);
+}
+
 async function toggle_details(node) {
 	node.is_expanded_details = node.is_expanded_details ? 0 : 1;
-	if (node.is_expanded_details && node.node_type !== "Operation" && node.item_code) {
-		const res = await frappe.xcall(`${API}.get_item_stock_details`, {
-			item_code: node.item_code,
-			qty: node.required_qty || node.qty || 1,
-			warehouse: node.warehouse || builder.value?.warehouse || "",
-			company: builder.value?.company || "",
-			rate: node.rate || 0,
-			buying_price_list: builder.value?.buying_price_list || "",
-			currency: builder.value?.currency || "",
-			rm_cost_as_per: builder.value?.rm_cost_as_per || "Valuation Rate",
-		});
-		if (res) Object.assign(node, res);
+	if (node.is_expanded_details) {
+		await refresh_node_rate_and_stock(node);
 	}
 }
 
@@ -316,27 +356,39 @@ function add_child(parent, node_type, preset = {}) {
 		parent_node: parent.node_id,
 		item_code: preset.item_code || "",
 		item_name: preset.item_name || "",
+		image: preset.image || "",
 		qty: node_type === "Operation" ? 0 : 1,
 		uom: preset.uom || "",
 		warehouse: parent.warehouse || builder.value?.warehouse || "",
 		rate: Number(preset.rate || 0),
-		unit_price: Number(preset.unit_price || 0),
-		rate_basis: Number(preset.rate || 0) > 0 ? "Configured Rate" : (Number(preset.unit_price || 0) > 0 ? "Last Purchase Rate" : "Not Set"),
+		unit_price: Number(preset.rate || 0),
+		rate_basis: Number(preset.rate || 0) > 0 ? "Configured Rate" : "Not Set",
+		valuation_type: "Valuation Rate",
+		cost_allocation_per: 0,
+		process_loss_per: 0,
 		operation: preset.operation || "",
+		sequence_id: Number(preset.sequence_id || 0),
+		workstation_type: preset.workstation_type || "",
 		workstation: preset.workstation || "",
+		hour_rate: Number(preset.hour_rate || 0),
 		time_in_mins: 0,
 		operating_cost: 0,
 		is_collapsed: 0,
 		is_expanded_details: 0,
 		stock_status: "Sufficient",
 	};
-	expanded.add(parent.node_id);
+	if (parent.node_type !== "Operation") expanded.add(parent.node_id);
 	if (node_type === "Operation") ops_expanded.add(id);
 	parent.is_collapsed = 0;
 	nodes.value.push(new_node);
 	selected_id.value = id;
 	drawer_tab.value = "details";
 	dirty.value = true;
+	if (new_node.item_code && new_node.node_type !== "Operation") {
+		refresh_node_rate_and_stock(nodes_by_id.value[id]);
+	} else if (new_node.node_type === "Operation" && new_node.workstation) {
+		on_workstation_change(nodes_by_id.value[id]);
+	}
 }
 
 function delete_node(node) {
@@ -371,43 +423,12 @@ function delete_node(node) {
 function select_catalog_item(key, payload) {
 	selected_palette_key.value = key;
 	const target = selected_node.value || root_node.value;
-	if (!target || ["Raw Material", "By-Product", "Scrap"].includes(target.node_type)) return;
+	if (!target || is_leaf_type(target.node_type)) return;
 	add_child(target, payload.node_type, payload);
 }
 
-function insert_operation_above(node) {
-	if (!node || !node.parent_node) return;
-	const id = `n_${Date.now().toString(36)}_${node_seq++}`;
-	const op_node = {
-		node_id: id,
-		node_type: "Operation",
-		node_label: "New Operation",
-		parent_node: node.parent_node,
-		item_code: "",
-		item_name: "",
-		qty: 0,
-		uom: "",
-		warehouse: node.warehouse || builder.value?.warehouse || "",
-		rate: 0,
-		operation: "",
-		workstation: "",
-		time_in_mins: 0,
-		operating_cost: 0,
-		is_collapsed: 0,
-		is_expanded_details: 0,
-		stock_status: "Sufficient",
-	};
-	node.parent_node = id;
-	expanded.add(id);
-	nodes.value.push(op_node);
-	selected_id.value = id;
-	drawer_tab.value = "details";
-	right_open.value = true;
-	dirty.value = true;
-}
-
 function can_accept_drop(target, payload) {
-	if (!payload || !target || ["Raw Material", "By-Product", "Scrap"].includes(target.node_type)) return false;
+	if (!payload || !target || is_leaf_type(target.node_type)) return false;
 	if (payload.kind === "catalog") {
 		return true;
 	}
@@ -508,36 +529,131 @@ function open_quick_create(doctype, on_created) {
 
 async function on_item_change(node) {
 	if (!node.item_code) return;
-	const r = await frappe.db.get_value("Item", node.item_code, ["item_name", "stock_uom", "last_purchase_rate"]);
+	const r = await frappe.db.get_value("Item", node.item_code, ["item_name", "stock_uom"]);
 	const msg = r?.message;
 	if (msg) {
 		node.item_name = msg.item_name;
 		if (!node.uom && msg.stock_uom) node.uom = msg.stock_uom;
 		node.node_label = msg.item_name || node.item_code;
-		node.rate = 0;
-		node.unit_price = Number(msg.last_purchase_rate || 0);
-		node.rate_basis = node.unit_price > 0 ? "Last Purchase Rate" : "Not Set";
 	} else {
 		node.node_label = node.item_code;
 	}
+	node.rate = 0;
+	dirty.value = true;
+	await refresh_node_rate_and_stock(node);
+}
+
+function recalc_op_cost(node) {
+	node.operating_cost = Number(
+		(((Number(node.hour_rate || 0) * Number(node.time_in_mins || 0)) / 60) || 0).toFixed(2),
+	);
+}
+
+async function apply_hour_rate(node, base_hour_rate) {
+	const conv = Number(builder.value?.conversion_rate) || 1;
+	node.hour_rate = Number(((Number(base_hour_rate || 0)) / conv).toFixed(2));
+	recalc_op_cost(node);
+}
+
+async function on_workstation_change(node) {
+	if (!node.workstation) return;
+	const r = await frappe.db.get_value("Workstation", node.workstation, ["hour_rate", "workstation_type"]);
+	const msg = r?.message;
+	if (msg) {
+		if (msg.workstation_type && !node.workstation_type) node.workstation_type = msg.workstation_type;
+		await apply_hour_rate(node, msg.hour_rate);
+	}
+	dirty.value = true;
+}
+
+async function on_workstation_type_change(node) {
+	if (!node.workstation_type) return;
+	node.workstation = "";
+	const r = await frappe.db.get_value("Workstation Type", node.workstation_type, ["hour_rate"]);
+	if (r?.message) await apply_hour_rate(node, r.message.hour_rate);
 	dirty.value = true;
 }
 
 async function on_operation_change(node) {
 	if (!node.operation) return;
 	node.node_label = node.operation;
-	if (!node.workstation) {
-		const r = await frappe.db.get_value("Operation", node.operation, ["workstation"]);
-		if (r?.message?.workstation) node.workstation = r.message.workstation;
+	const r = await frappe.db.get_value("Operation", node.operation, ["workstation"]);
+	if (r?.message?.workstation && !node.workstation) {
+		node.workstation = r.message.workstation;
+		await on_workstation_change(node);
+	}
+	dirty.value = true;
+}
+
+async function on_currency_change() {
+	const b = builder.value;
+	if (!b?.currency || !b?.company) return;
+	const comp = await frappe.db.get_value("Company", b.company, ["default_currency"]);
+	const comp_curr = comp?.message?.default_currency;
+	if (comp_curr && b.currency === comp_curr) {
+		b.conversion_rate = 1;
+	} else if (comp_curr) {
+		const rate = await frappe.xcall("erpnext.setup.utils.get_exchange_rate", {
+			from_currency: b.currency,
+			to_currency: comp_curr,
+			args: "for_buying",
+		});
+		if (rate) b.conversion_rate = rate;
+	}
+	dirty.value = true;
+}
+
+function on_rm_cost_change() {
+	const b = builder.value;
+	if (!b) return;
+	if (b.rm_cost_as_per !== "Price List") {
+		b.plc_conversion_rate = 1;
+	}
+	dirty.value = true;
+}
+
+async function on_price_list_change() {
+	const b = builder.value;
+	if (!b?.buying_price_list) return;
+	const pl = await frappe.db.get_value("Price List", b.buying_price_list, ["currency"]);
+	b.price_list_currency = pl?.message?.currency || "";
+	if (b.price_list_currency && b.company) {
+		const comp = await frappe.db.get_value("Company", b.company, ["default_currency"]);
+		const comp_curr = comp?.message?.default_currency;
+		if (b.price_list_currency === comp_curr) {
+			b.plc_conversion_rate = 1;
+		} else if (b.price_list_currency === b.currency) {
+			b.plc_conversion_rate = b.conversion_rate || 1;
+		} else if (comp_curr) {
+			const rate = await frappe.xcall("erpnext.setup.utils.get_exchange_rate", {
+				from_currency: b.price_list_currency,
+				to_currency: comp_curr,
+				args: "for_buying",
+			});
+			if (rate) b.plc_conversion_rate = rate;
+		}
 	}
 	dirty.value = true;
 }
 
 async function save_design() {
 	if (!builder_name.value) return;
+	const b = builder.value || {};
+	const builder_fields = {
+		warehouse: b.warehouse || "",
+		quantity: Number(b.quantity) || 1,
+		currency: b.currency || "",
+		conversion_rate: Number(b.conversion_rate) || 1,
+		rm_cost_as_per: b.rm_cost_as_per || "Valuation Rate",
+		buying_price_list: b.buying_price_list || "",
+		price_list_currency: b.price_list_currency || "",
+		plc_conversion_rate: Number(b.plc_conversion_rate) || 1,
+		set_rate_of_sub_assembly_item_based_on_bom: b.set_rate_of_sub_assembly_item_based_on_bom ? 1 : 0,
+	};
 	const res = await frappe.xcall(`${API}.save_builder_nodes`, {
 		builder_name: builder_name.value,
 		nodes: JSON.stringify(nodes.value),
+		builder_fields: JSON.stringify(builder_fields),
 	});
 	if (res) {
 		builder.value = res.builder;
@@ -640,7 +756,6 @@ provide("bom_chart", {
 	toggle_details,
 	select_node,
 	add_child,
-	insert_operation_above,
 	delete_node,
 	start_pointer_drag,
 	format_curr,
@@ -784,8 +899,9 @@ onBeforeUnmount(() => {
 					<TabButtons
 						v-if="palette_category === 'sub_bom'"
 						v-model="sub_bom_filter"
-						:buttons="SUB_BOM_TABS"
-						class="mb-1.5 w-full"
+						:options="SUB_BOM_TABS"
+						:fluid="true"
+						class="mb-1.5"
 					/>
 					<ItemListRow
 						v-for="entry in palette_entries"
@@ -797,7 +913,7 @@ onBeforeUnmount(() => {
 						@click="select_catalog_item(entry.key, entry.payload)"
 					>
 						<template #prefix>
-							<Avatar :label="entry.title" size="sm" />
+							<Avatar :key="entry.image || ''" :image="entry.image || undefined" :label="entry.title" size="sm" />
 						</template>
 						<template #label>
 							<div class="truncate text-xs font-semibold text-ink-gray-9">{{ entry.title }}</div>
@@ -842,7 +958,7 @@ onBeforeUnmount(() => {
 						</Tooltip>
 						<Divider orientation="vertical" class="mx-1 !h-4" />
 						<Tooltip :text="__('Layout')">
-							<TabButtons v-model="layout" :buttons="LAYOUTS" />
+							<TabButtons v-model="layout" :options="LAYOUTS" />
 						</Tooltip>
 					</template>
 				</ChartCanvas>
@@ -880,7 +996,7 @@ onBeforeUnmount(() => {
 					/>
 				</div>
 				<div class="border-b border-outline-gray-2 p-2">
-					<TabButtons v-model="drawer_tab" :buttons="DRAWER_TABS" class="w-full" />
+					<TabButtons v-model="drawer_tab" :options="DRAWER_TABS" :fluid="true" />
 				</div>
 
 				<div class="flex-1 overflow-y-auto p-3">
@@ -897,7 +1013,7 @@ onBeforeUnmount(() => {
 									@click="add_child(selected_node, 'Sub-BOM')"
 								/>
 								<Button
-									v-if="!is_selected_leaf"
+									v-if="!is_selected_leaf && selected_node.node_type !== 'Operation'"
 									:label="__('+ Operation')"
 									size="sm"
 									@click="add_child(selected_node, 'Operation')"
@@ -908,18 +1024,15 @@ onBeforeUnmount(() => {
 									size="sm"
 									@click="add_child(selected_node, 'Raw Material')"
 								/>
-								<Button
-									v-if="!is_selected_leaf"
-									:label="__('+ By-Product')"
-									size="sm"
-									@click="add_child(selected_node, 'By-Product')"
-								/>
-								<Button
-									v-if="!is_selected_leaf"
-									:label="__('+ Scrap')"
-									size="sm"
-									@click="add_child(selected_node, 'Scrap')"
-								/>
+								<template v-if="!is_selected_leaf">
+									<Button
+										v-for="secType in SECONDARY_TYPES"
+										:key="secType"
+										:label="__(`+ ${secType === 'Additional Finished Good' ? 'Add. FG' : secType}`)"
+										size="sm"
+										@click="add_child(selected_node, secType)"
+									/>
+								</template>
 								<Button
 									:label="selected_node.is_expanded_details ? __('Hide Stock') : __('Show Stock')"
 									size="sm"
@@ -1003,18 +1116,39 @@ onBeforeUnmount(() => {
 										@click="open_quick_create('Operation', (doc) => { selected_node.operation = doc.name; if (doc.workstation) selected_node.workstation = doc.workstation; on_operation_change(selected_node); })"
 									/>
 								</div>
-								<LinkField
-									v-model="selected_node.workstation"
-									doctype="Workstation"
-									:label="__('Workstation')"
-									@update:modelValue="dirty = true"
-								/>
 								<div class="grid grid-cols-2 gap-2">
+									<FormControl
+										type="number"
+										:label="__('Sequence ID')"
+										v-model="selected_node.sequence_id"
+										@update:modelValue="dirty = true"
+									/>
 									<FormControl
 										type="number"
 										:label="__('Time (mins)')"
 										v-model="selected_node.time_in_mins"
-										@update:modelValue="dirty = true"
+										@update:modelValue="() => { recalc_op_cost(selected_node); dirty = true; }"
+									/>
+								</div>
+								<LinkField
+									v-model="selected_node.workstation_type"
+									doctype="Workstation Type"
+									:label="__('Workstation Type')"
+									@update:modelValue="on_workstation_type_change(selected_node)"
+								/>
+								<LinkField
+									v-model="selected_node.workstation"
+									doctype="Workstation"
+									:label="__('Workstation')"
+									:filters="selected_node.workstation_type ? { workstation_type: selected_node.workstation_type } : null"
+									@update:modelValue="on_workstation_change(selected_node)"
+								/>
+								<div class="grid grid-cols-2 gap-2">
+									<FormControl
+										type="number"
+										:label="`${__('Hour Rate')} (${builder?.currency || 'Currency'})`"
+										v-model="selected_node.hour_rate"
+										@update:modelValue="() => { recalc_op_cost(selected_node); dirty = true; }"
 									/>
 									<FormControl
 										type="number"
@@ -1054,16 +1188,57 @@ onBeforeUnmount(() => {
 										doctype="UOM"
 										:label="__('UOM')"
 										:required="true"
-										@update:modelValue="dirty = true"
+										@update:modelValue="() => { dirty = true; refresh_node_rate_and_stock(selected_node); }"
 									/>
 								</div>
 								<LinkField
 									v-model="selected_node.warehouse"
 									doctype="Warehouse"
 									:label="__('Warehouse')"
-									@update:modelValue="dirty = true"
+									@update:modelValue="() => { dirty = true; refresh_node_rate_and_stock(selected_node); }"
 								/>
-								<div>
+								<template v-if="is_secondary_type(selected_node.node_type)">
+									<div class="space-y-1">
+										<FormLabel :label="__('Valuation Type')" />
+										<Select
+											:modelValue="selected_node.valuation_type || 'Valuation Rate'"
+											:options="VALUATION_TYPE_OPTIONS"
+											@update:modelValue="(v) => { selected_node.valuation_type = v; if (v !== 'Manual') selected_node.rate = 0; dirty = true; refresh_node_rate_and_stock(selected_node); }"
+										/>
+									</div>
+									<div class="grid grid-cols-2 gap-2">
+										<FormControl
+											v-if="selected_node.valuation_type === '% of Component Cost'"
+											type="number"
+											:label="__('Cost Allocation %')"
+											v-model="selected_node.cost_allocation_per"
+											@update:modelValue="dirty = true"
+										/>
+										<FormControl
+											v-else-if="selected_node.valuation_type === 'Manual'"
+											type="number"
+											:label="`${__('Cost')} (${builder?.currency || 'Currency'})`"
+											v-model="selected_node.rate"
+											@update:modelValue="(v) => { selected_node.rate = Number(v) || 0; selected_node.unit_price = selected_node.rate; selected_node.rate_basis = 'Manual'; dirty = true; }"
+										/>
+										<div v-else class="space-y-1">
+											<FormLabel :label="`${__('Valuation Rate')} (${builder?.currency || 'Currency'})`" />
+											<div class="rounded border border-outline-gray-2 bg-surface-gray-1 px-2 py-1.5 text-xs font-medium text-ink-gray-8">
+												{{ format_curr(selected_node.unit_price) }}
+											</div>
+										</div>
+										<FormControl
+											type="number"
+											:label="__('Process Loss %')"
+											v-model="selected_node.process_loss_per"
+											@update:modelValue="dirty = true"
+										/>
+									</div>
+									<div v-if="selected_node.rate_basis" class="text-[10px] text-ink-gray-5">
+										{{ __("Source") }}: {{ selected_node.rate_basis }}
+									</div>
+								</template>
+								<div v-else>
 									<FormControl
 										type="number"
 										:label="`${__('Unit Price')} (${builder?.currency || 'Currency'})`"
@@ -1088,7 +1263,7 @@ onBeforeUnmount(() => {
 						</div>
 					</template>
 
-					<template v-else>
+					<template v-else-if="drawer_tab === 'summary'">
 						<div v-if="!consolidated.length" class="text-xs text-ink-gray-5">
 							{{ __("No raw materials in this design yet.") }}
 						</div>
@@ -1113,6 +1288,82 @@ onBeforeUnmount(() => {
 									/>
 								</template>
 							</ItemListRow>
+						</div>
+					</template>
+
+					<template v-else-if="drawer_tab === 'cost_config'">
+						<div v-if="!builder" class="text-xs text-ink-gray-5">
+							{{ __("Load a Visual BOM Builder design to edit BOM cost configuration.") }}
+						</div>
+						<div v-else class="space-y-3 text-xs">
+							<div class="space-y-1">
+								<FormLabel :label="__('Rate Of Materials Based On')" />
+								<Select
+									:modelValue="builder.rm_cost_as_per || 'Valuation Rate'"
+									:options="RM_COST_OPTIONS"
+									@update:modelValue="(v) => { builder.rm_cost_as_per = v; on_rm_cost_change(); }"
+								/>
+							</div>
+							<template v-if="builder.rm_cost_as_per === 'Price List'">
+								<LinkField
+									v-model="builder.buying_price_list"
+									doctype="Price List"
+									:label="__('Buying Price List')"
+									:filters="{ buying: 1 }"
+									@update:modelValue="on_price_list_change"
+								/>
+								<div class="grid grid-cols-2 gap-2">
+									<FormControl
+										type="text"
+										:label="__('Price List Currency')"
+										:modelValue="builder.price_list_currency || ''"
+										:disabled="true"
+									/>
+									<FormControl
+										type="number"
+										:label="__('PL Exchange Rate')"
+										v-model="builder.plc_conversion_rate"
+										@update:modelValue="dirty = true"
+									/>
+								</div>
+							</template>
+							<div class="grid grid-cols-2 gap-2">
+								<LinkField
+									v-model="builder.currency"
+									doctype="Currency"
+									:label="__('Currency')"
+									@update:modelValue="on_currency_change"
+								/>
+								<FormControl
+									type="number"
+									:label="__('Conversion Rate')"
+									v-model="builder.conversion_rate"
+									@update:modelValue="dirty = true"
+								/>
+							</div>
+							<Checkbox
+								v-model="builder.set_rate_of_sub_assembly_item_based_on_bom"
+								:label="__('Set rate of sub-assembly item based on BOM')"
+								@update:modelValue="dirty = true"
+							/>
+							<LinkField
+								v-model="builder.warehouse"
+								doctype="Warehouse"
+								:label="__('Default Warehouse')"
+								@update:modelValue="dirty = true"
+							/>
+							<FormControl
+								type="number"
+								:label="__('Production Quantity')"
+								v-model="builder.quantity"
+								@update:modelValue="dirty = true"
+							/>
+							<Button
+								:label="__('Apply & Recalculate Costs')"
+								variant="solid"
+								class="w-full"
+								@click="save_design"
+							/>
 						</div>
 					</template>
 				</div>

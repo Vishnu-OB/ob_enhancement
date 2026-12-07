@@ -4,27 +4,44 @@
 import json
 
 import frappe
+from erpnext.manufacturing.doctype.bom.bom import get_bom_item_rate, get_valuation_rate
+from erpnext.stock.get_item_details import get_conversion_factor
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, flt
 
-from ob_enhancement.bom_tree import (
-	_get_item_prices_map,
-	_get_items_map,
-	_get_stock_map,
-	_resolve_stock,
-)
-
-VALID_NODE_TYPES = {"Finished Good", "Sub-BOM", "Operation", "Raw Material", "By-Product", "Scrap"}
+SECONDARY_TYPES = {"Co-Product", "By-Product", "Scrap", "Additional Finished Good"}
 BOM_CONTAINER_TYPES = {"Finished Good", "Sub-BOM"}
 PARENT_CAPABLE_TYPES = {"Finished Good", "Sub-BOM", "Operation"}
-SECONDARY_TYPES = {"By-Product", "Scrap"}
+VALID_NODE_TYPES = {"Finished Good", "Sub-BOM", "Operation", "Raw Material"} | SECONDARY_TYPES
+COST_CONFIG_FIELDS = (
+	"company",
+	"currency",
+	"conversion_rate",
+	"rm_cost_as_per",
+	"buying_price_list",
+	"price_list_currency",
+	"plc_conversion_rate",
+	"set_rate_of_sub_assembly_item_based_on_bom",
+)
 
 
 class VisualBOMBuilder(Document):
 	def validate(self):
 		if not self.company:
 			self.company = frappe.defaults.get_user_default("Company")
+
+		if not self.currency and self.company:
+			self.currency = frappe.get_cached_value("Company", self.company, "default_currency")
+
+		if not self.rm_cost_as_per:
+			self.rm_cost_as_per = "Valuation Rate"
+
+		if self.company:
+			bom_proxy = _make_bom_cost_proxy(self)
+			self.conversion_rate = flt(bom_proxy.conversion_rate) or 1.0
+			self.price_list_currency = bom_proxy.price_list_currency
+			self.plc_conversion_rate = flt(bom_proxy.plc_conversion_rate) or 1.0
 
 		if not self.title and self.finished_good:
 			self.title = self.finished_good_name or self.finished_good
@@ -118,6 +135,8 @@ class VisualBOMBuilder(Document):
 	def _update_amounts(self):
 		for row in self.nodes or []:
 			if row.node_type == "Operation":
+				if flt(row.hour_rate) > 0 and flt(row.time_in_mins) > 0 and not flt(row.operating_cost):
+					row.operating_cost = flt(row.hour_rate) * flt(row.time_in_mins) / 60.0
 				row.amount = flt(row.operating_cost)
 			else:
 				row.amount = flt(row.qty) * flt(row.rate)
@@ -156,38 +175,81 @@ def _compute_required_quantities(builder):
 	return req_qty
 
 
-def _parse_scrap_items(raw):
-	if not raw:
-		return []
-	data = json.loads(raw) if isinstance(raw, str) else raw
-	if not isinstance(data, list):
-		return []
-	out = []
-	for row in data:
-		if not isinstance(row, dict) or not row.get("item_code"):
-			continue
-		qty = flt(row.get("qty"))
-		if qty <= 0:
-			continue
-		out.append(
+def _make_bom_cost_proxy(cfg):
+	"""Build an unsaved BOM instance populated with Cost Configuration to reuse ERPNext BOM helpers."""
+	company = cfg.get("company") or frappe.defaults.get_user_default("Company")
+	default_currency = frappe.get_cached_value("Company", company, "default_currency") if company else None
+	bom_doc = frappe.new_doc("BOM")
+	bom_doc.company = company
+	bom_doc.currency = cfg.get("currency") or default_currency
+	bom_doc.conversion_rate = flt(cfg.get("conversion_rate")) or 1.0
+	bom_doc.rm_cost_as_per = cfg.get("rm_cost_as_per") or "Valuation Rate"
+	bom_doc.buying_price_list = cfg.get("buying_price_list")
+	bom_doc.price_list_currency = cfg.get("price_list_currency")
+	bom_doc.plc_conversion_rate = flt(cfg.get("plc_conversion_rate")) or 1.0
+	sub_bom_rate = cfg.get("set_rate_of_sub_assembly_item_based_on_bom")
+	bom_doc.set_rate_of_sub_assembly_item_based_on_bom = 1 if sub_bom_rate is None else cint(sub_bom_rate)
+	bom_doc.default_source_warehouse = cfg.get("warehouse")
+	bom_doc.default_target_warehouse = cfg.get("warehouse")
+	if company and bom_doc.currency:
+		bom_doc.set_conversion_rate()
+		bom_doc.set_plc_conversion_rate()
+	return bom_doc
+
+
+def _resolve_unit_price_with_basis(node, item, bom_proxy, eff_warehouse=None, conv=1.0):
+	if node.get("node_type") in SECONDARY_TYPES:
+		val_type = node.get("valuation_type") or ("Manual" if flt(node.get("rate")) > 0 else "Valuation Rate")
+		if val_type == "% of Component Cost":
+			return 0.0, f"{flt(node.get('cost_allocation_per')):g}% of Component Cost"
+		if val_type == "Manual":
+			rate = flt(node.get("rate"))
+			return rate, ("Manual" if rate > 0 else "Manual (0)")
+		rate = get_valuation_rate(
 			{
-				"output_type": "By-Product" if row.get("output_type") == "By-Product" else "Scrap",
-				"item_code": row.get("item_code"),
-				"qty": qty,
-				"rate": flt(row.get("rate")),
+				"item_code": node.get("item_code"),
+				"company": bom_proxy.company,
+				"warehouse": eff_warehouse or bom_proxy.default_target_warehouse,
+				"set_rate_based_on_warehouse": 1,
 			}
 		)
-	return out
+		rate = (flt(rate) * (flt(conv) or 1.0)) / (flt(bom_proxy.conversion_rate) or 1.0)
+		return rate, ("Valuation Rate" if rate > 0 else "Not Set")
 
+	if flt(node.get("rate")) > 0:
+		return flt(node.get("rate")), "Configured Rate"
 
-def _resolve_unit_price_with_basis(node, prices_by_code, item, stock, rm_cost_as_per="Last Purchase Rate"):
-	if flt(node.rate) > 0:
-		return flt(node.rate), "Configured Rate"
+	rm_cost_as_per = bom_proxy.rm_cost_as_per or "Valuation Rate"
+	if node.get("node_type") == "Sub-BOM" and cint(bom_proxy.set_rate_of_sub_assembly_item_based_on_bom):
+		bom_no = node.get("generated_bom") or item.get("default_bom")
+		if bom_no:
+			bom_rate = (
+				flt(bom_proxy.get_bom_unitcost(bom_no))
+				* (flt(conv) or 1.0)
+				/ (flt(bom_proxy.conversion_rate) or 1.0)
+			)
+			if bom_rate > 0:
+				return bom_rate, "BOM Cost"
 
-	lpr_rate = flt(item.get("last_purchase_rate"))
-	if lpr_rate > 0:
-		return lpr_rate, "Last Purchase Rate"
-	return 0.0, "Not Set"
+	if rm_cost_as_per == "Price List" and not bom_proxy.buying_price_list:
+		return 0.0, "Price List (Not Set)"
+
+	stock_uom = item.get("stock_uom") or node.get("uom")
+	args = {
+		"company": bom_proxy.company,
+		"item_code": node.get("item_code"),
+		"qty": flt(node.get("qty")) or 1.0,
+		"uom": node.get("uom") or stock_uom,
+		"stock_uom": stock_uom,
+		"conversion_factor": flt(conv) or 1.0,
+		"source_warehouse": eff_warehouse or bom_proxy.default_source_warehouse,
+		"last_purchase_rate": item.get("last_purchase_rate"),
+	}
+	rate = get_bom_item_rate(args, bom_proxy)
+	if rm_cost_as_per == "Price List":
+		rate = flt(rate) * flt(bom_proxy.plc_conversion_rate or 1.0)
+	rate = flt(rate) / (flt(bom_proxy.conversion_rate) or 1.0)
+	return (rate, rm_cost_as_per) if rate > 0 else (0.0, "Not Set")
 
 
 def _compute_stock_metrics(required_qty, available_stock, reserved_stock, unit_price):
@@ -217,20 +279,83 @@ def _compute_stock_metrics(required_qty, available_stock, reserved_stock, unit_p
 	}
 
 
-def _get_uom_conversion_factor(item_code, from_uom, to_uom):
-	if not from_uom or not to_uom or from_uom == to_uom:
-		return 1.0
-	factor = frappe.db.get_value(
-		"UOM Conversion Detail",
-		{"parent": item_code, "uom": from_uom},
-		"conversion_factor",
+def _get_items_map(item_codes):
+	items = frappe.get_all(
+		"Item",
+		fields=[
+			"name",
+			"image",
+			"description",
+			"stock_uom",
+			"item_name",
+			"is_sub_contracted_item",
+			"valuation_rate",
+			"last_purchase_rate",
+		],
+		filters={"name": ["in", item_codes]},
 	)
-	to_factor = frappe.db.get_value(
-		"UOM Conversion Detail",
-		{"parent": item_code, "uom": to_uom},
-		"conversion_factor",
+	return {d.name: d for d in items}
+
+
+def _get_stock_map(item_codes, company=None):
+	warehouses = (
+		frappe.get_all("Warehouse", filters={"company": company}, pluck="name") if company else None
 	)
-	return (flt(factor) or 1.0) / (flt(to_factor) or 1.0)
+	if warehouses is not None and not warehouses:
+		return {}
+
+	bin_filters = {"item_code": ["in", item_codes]}
+	if warehouses is not None:
+		bin_filters["warehouse"] = ["in", warehouses]
+
+	bins = frappe.get_all(
+		"Bin",
+		fields=[
+			"item_code",
+			"warehouse",
+			"actual_qty",
+			"reserved_qty",
+			"reserved_qty_for_production",
+			"reserved_qty_for_sub_contract",
+			"reserved_qty_for_production_plan",
+			"reserved_stock",
+			"valuation_rate",
+		],
+		filters=bin_filters,
+	)
+
+	stock_map = {}
+	for b in bins:
+		# Avoid double-counting when Stock Reservation Entries overlap order-level reservations.
+		order_reserved = (
+			flt(b.reserved_qty)
+			+ flt(b.reserved_qty_for_production)
+			+ flt(b.reserved_qty_for_sub_contract)
+			+ flt(b.reserved_qty_for_production_plan)
+		)
+		reserved = max(order_reserved, flt(b.reserved_stock))
+		entry = {
+			"available_stock": flt(b.actual_qty),
+			"reserved_stock": reserved,
+			"valuation_rate": flt(b.valuation_rate),
+		}
+		stock_map[(b.item_code, b.warehouse)] = entry
+
+		agg = stock_map.setdefault(
+			(b.item_code, None),
+			{"available_stock": 0.0, "reserved_stock": 0.0, "valuation_rate": 0.0},
+		)
+		agg["available_stock"] += entry["available_stock"]
+		agg["reserved_stock"] += entry["reserved_stock"]
+		if not agg["valuation_rate"] and entry["valuation_rate"]:
+			agg["valuation_rate"] = entry["valuation_rate"]
+
+	return stock_map
+
+
+def _resolve_stock(stock_map, item_code, source_warehouse=None):
+	key = (item_code, source_warehouse) if source_warehouse else (item_code, None)
+	return stock_map.get(key) or {"available_stock": 0.0, "reserved_stock": 0.0, "valuation_rate": 0.0}
 
 
 @frappe.whitelist()
@@ -242,11 +367,7 @@ def get_enriched_graph(builder_name):
 	item_codes = list({n.item_code for n in nodes if n.item_code})
 	items_by_code = _get_items_map(item_codes) if item_codes else {}
 	stock_by_key = _get_stock_map(item_codes, builder.company) if item_codes else {}
-	prices_by_code = (
-		_get_item_prices_map(item_codes, builder.buying_price_list, builder.currency)
-		if item_codes
-		else {}
-	)
+	bom_proxy = _make_bom_cost_proxy(builder)
 	req_qty_map = _compute_required_quantities(builder)
 
 	enriched_nodes = []
@@ -255,15 +376,19 @@ def get_enriched_graph(builder_name):
 	for n in nodes:
 		item = items_by_code.get(n.item_code, {})
 		eff_warehouse = n.warehouse or builder.warehouse
+		stock_uom = item.get("stock_uom") or n.uom
+		conv = (
+			flt(get_conversion_factor(n.item_code, n.uom).get("conversion_factor")) or 1.0
+			if n.item_code and n.uom and stock_uom and n.uom != stock_uom
+			else 1.0
+		)
 		stock = _resolve_stock(stock_by_key, n.item_code, eff_warehouse) if n.item_code else {
 			"available_stock": 0.0,
 			"reserved_stock": 0.0,
 			"valuation_rate": 0.0,
 		}
 		unit_price, rate_basis = (
-			_resolve_unit_price_with_basis(
-				n, prices_by_code, item, stock, builder.rm_cost_as_per or "Valuation Rate"
-			)
+			_resolve_unit_price_with_basis(n, item, bom_proxy, eff_warehouse, conv)
 			if n.item_code and n.node_type != "Operation"
 			else (0.0, "N/A")
 		)
@@ -277,12 +402,11 @@ def get_enriched_graph(builder_name):
 		node_dict["unit_price"] = unit_price
 		node_dict["rate_basis"] = rate_basis
 		node_dict["effective_warehouse"] = eff_warehouse
-		node_dict["stock_uom"] = item.get("stock_uom") or n.uom
+		node_dict["stock_uom"] = stock_uom
+		node_dict["image"] = item.get("image") or ""
 		enriched_nodes.append(node_dict)
 
 		if n.node_type == "Raw Material" and n.item_code:
-			stock_uom = item.get("stock_uom") or n.uom
-			conv = _get_uom_conversion_factor(n.item_code, n.uom, stock_uom)
 			req_in_stock_uom = flt(req_qty) * conv
 			key = (n.item_code, eff_warehouse or "")
 			if key not in consolidated:
@@ -321,9 +445,15 @@ def get_enriched_graph(builder_name):
 			"company": builder.company,
 			"warehouse": builder.warehouse,
 			"quantity": builder.quantity,
-			"currency": builder.currency,
+			"currency": bom_proxy.currency or builder.currency,
+			"conversion_rate": flt(bom_proxy.conversion_rate) or 1.0,
 			"buying_price_list": builder.buying_price_list,
-			"rm_cost_as_per": builder.rm_cost_as_per,
+			"price_list_currency": bom_proxy.price_list_currency or builder.price_list_currency,
+			"plc_conversion_rate": flt(bom_proxy.plc_conversion_rate) or 1.0,
+			"rm_cost_as_per": bom_proxy.rm_cost_as_per or "Valuation Rate",
+			"set_rate_of_sub_assembly_item_based_on_bom": cint(
+				bom_proxy.set_rate_of_sub_assembly_item_based_on_bom
+			),
 			"status": builder.status,
 			"version": builder.version,
 			"allow_shortage_override": builder.allow_shortage_override,
@@ -341,7 +471,21 @@ def save_builder_nodes(builder_name, nodes, builder_fields=None):
 
 	if builder_fields:
 		fields_dict = json.loads(builder_fields) if isinstance(builder_fields, str) else builder_fields
-		for k in ("title", "warehouse", "quantity", "buying_price_list", "rm_cost_as_per", "allow_shortage_override", "notes"):
+		allowed_builder_fields = (
+			"title",
+			"warehouse",
+			"quantity",
+			"currency",
+			"conversion_rate",
+			"buying_price_list",
+			"price_list_currency",
+			"plc_conversion_rate",
+			"rm_cost_as_per",
+			"set_rate_of_sub_assembly_item_based_on_bom",
+			"allow_shortage_override",
+			"notes",
+		)
+		for k in allowed_builder_fields:
 			if k in fields_dict:
 				builder.set(k, fields_dict[k])
 
@@ -361,9 +505,15 @@ def save_builder_nodes(builder_name, nodes, builder_fields=None):
 				"warehouse": n.get("warehouse"),
 				"rate": flt(n.get("rate")),
 				"generated_bom": n.get("generated_bom"),
+				"valuation_type": n.get("valuation_type") or "Valuation Rate",
+				"cost_allocation_per": flt(n.get("cost_allocation_per")),
+				"process_loss_per": flt(n.get("process_loss_per")),
 				"scrap_items_json": n.get("scrap_items_json") or "",
 				"operation": n.get("operation"),
+				"sequence_id": cint(n.get("sequence_id")),
+				"workstation_type": n.get("workstation_type"),
 				"workstation": n.get("workstation"),
+				"hour_rate": flt(n.get("hour_rate")),
 				"time_in_mins": flt(n.get("time_in_mins")),
 				"operating_cost": flt(n.get("operating_cost")),
 				"pos_x": flt(n.get("pos_x")),
@@ -419,8 +569,8 @@ def _run_design_validation(builder):
 		if n.node_type == "Operation":
 			if not n.operation:
 				errors.append(_("Operation node '{0}' requires an Operation.").format(label))
-			if not n.workstation:
-				errors.append(_("Operation node '{0}' requires a Workstation.").format(label))
+			if not n.workstation and not n.workstation_type:
+				errors.append(_("Operation node '{0}' requires a Workstation or Workstation Type.").format(label))
 			if flt(n.time_in_mins) < 0:
 				errors.append(_("Operation node '{0}' cannot have negative time.").format(label))
 		else:
@@ -436,6 +586,11 @@ def _run_design_validation(builder):
 				errors.append(_("{0} '{1}' must have Quantity > 0.").format(n.node_type, label))
 			if not n.uom:
 				errors.append(_("{0} '{1}' requires a UOM.").format(n.node_type, label))
+			if n.node_type in SECONDARY_TYPES:
+				if flt(n.process_loss_per) >= 100 or flt(n.process_loss_per) < 0:
+					errors.append(_("{0} '{1}' Process Loss % must be between 0 and 100.").format(n.node_type, label))
+				if flt(n.cost_allocation_per) < 0 or flt(n.cost_allocation_per) > 100:
+					errors.append(_("{0} '{1}' Cost Allocation % must be between 0 and 100.").format(n.node_type, label))
 
 		if n.node_type in BOM_CONTAINER_TYPES:
 			item_children, _ops, _sec = _collect_bom_children(n.node_id, children_map)
@@ -516,36 +671,41 @@ def generate_boms(builder_name, submit_boms=0):
 			}
 			for c, op_name in item_children
 		]
+		op_children.sort(key=lambda c: (cint(c.sequence_id), c.idx or 0))
 		op_rows = [
 			{
 				"operation": c.operation,
+				"sequence_id": cint(c.sequence_id),
+				"workstation_type": c.workstation_type,
 				"workstation": c.workstation,
+				"hour_rate": flt(c.hour_rate),
 				"time_in_mins": flt(c.time_in_mins),
 				"operating_cost": flt(c.operating_cost),
 			}
 			for c in op_children
 		]
 
-		secondary_rows = [
-			{
-				"secondary_item_type": c.node_type,
-				"item_code": c.item_code,
-				"qty": flt(c.qty),
-				"uom": c.uom or frappe.get_cached_value("Item", c.item_code, "stock_uom"),
-				"valuation_type": "Manual" if flt(c.rate) > 0 else "Valuation Rate",
-				"cost": flt(c.rate) if flt(c.rate) > 0 else 0,
-			}
-			for c in secondary_children
-		]
-		for s in _parse_scrap_items(bnode.scrap_items_json):
+		secondary_rows = []
+		for c in secondary_children:
+			stock_uom = frappe.get_cached_value("Item", c.item_code, "stock_uom")
+			sec_uom = c.uom or stock_uom
+			sec_conv = (
+				flt(get_conversion_factor(c.item_code, sec_uom).get("conversion_factor")) or 1.0
+				if sec_uom and stock_uom and sec_uom != stock_uom
+				else 1.0
+			)
+			val_type = c.valuation_type or ("Manual" if flt(c.rate) > 0 else "Valuation Rate")
 			secondary_rows.append(
 				{
-					"secondary_item_type": s["output_type"],
-					"item_code": s["item_code"],
-					"qty": s["qty"],
-					"uom": frappe.get_cached_value("Item", s["item_code"], "stock_uom"),
-					"valuation_type": "Manual" if s["rate"] > 0 else "Valuation Rate",
-					"cost": s["rate"] if s["rate"] > 0 else 0,
+					"secondary_item_type": c.node_type,
+					"item_code": c.item_code,
+					"qty": flt(c.qty),
+					"uom": sec_uom,
+					"conversion_factor": sec_conv,
+					"valuation_type": val_type,
+					"cost_allocation_per": flt(c.cost_allocation_per) if val_type == "% of Component Cost" else 0,
+					"process_loss_per": flt(c.process_loss_per),
+					"cost": flt(c.rate) if val_type == "Manual" else 0,
 				}
 			)
 
@@ -569,27 +729,32 @@ def generate_boms(builder_name, submit_boms=0):
 
 
 def _upsert_bom_for_node(builder, bnode, item_rows, op_rows, secondary_rows, submit_bom):
-	existing = None
+	bom_doc = None
 	if bnode.generated_bom and frappe.db.exists("BOM", bnode.generated_bom):
 		candidate = frappe.get_doc("BOM", bnode.generated_bom)
 		if candidate.docstatus == 0:
-			existing = candidate
+			bom_doc = candidate
 
-	if existing:
-		bom_doc = existing
-		bom_doc.quantity = flt(bnode.qty) or 1
-		bom_doc.rm_cost_as_per = builder.rm_cost_as_per or "Last Purchase Rate"
-		bom_doc.buying_price_list = builder.buying_price_list
-		bom_doc.with_operations = 1 if op_rows else 0
-		bom_doc.set("items", [])
-		for r in item_rows:
-			bom_doc.append("items", r)
-		bom_doc.set("operations", [])
-		for op in op_rows:
-			bom_doc.append("operations", op)
-		bom_doc.set("secondary_items", [])
-		for s in secondary_rows:
-			bom_doc.append("secondary_items", s)
+	header_fields = {
+		"quantity": flt(bnode.qty) or 1,
+		"currency": builder.currency,
+		"conversion_rate": flt(builder.conversion_rate) or 1.0,
+		"rm_cost_as_per": builder.rm_cost_as_per or "Valuation Rate",
+		"buying_price_list": builder.buying_price_list,
+		"price_list_currency": builder.price_list_currency,
+		"plc_conversion_rate": flt(builder.plc_conversion_rate) or 1.0,
+		"set_rate_of_sub_assembly_item_based_on_bom": cint(builder.set_rate_of_sub_assembly_item_based_on_bom),
+		"default_source_warehouse": builder.warehouse,
+		"default_target_warehouse": builder.warehouse,
+		"with_operations": 1 if op_rows else 0,
+	}
+
+	if bom_doc:
+		bom_doc.update(header_fields)
+		for table_name, rows in (("items", item_rows), ("operations", op_rows), ("secondary_items", secondary_rows)):
+			bom_doc.set(table_name, [])
+			for r in rows:
+				bom_doc.append(table_name, r)
 		bom_doc.save()
 	else:
 		bom_doc = frappe.get_doc(
@@ -597,16 +762,12 @@ def _upsert_bom_for_node(builder, bnode, item_rows, op_rows, secondary_rows, sub
 				"doctype": "BOM",
 				"item": bnode.item_code,
 				"company": builder.company,
-				"currency": builder.currency,
-				"quantity": flt(bnode.qty) or 1,
-				"rm_cost_as_per": builder.rm_cost_as_per or "Last Purchase Rate",
-				"buying_price_list": builder.buying_price_list,
-				"with_operations": 1 if op_rows else 0,
 				"is_active": 1,
 				"is_default": 1,
 				"items": item_rows,
 				"operations": op_rows,
 				"secondary_items": secondary_rows,
+				**header_fields,
 			}
 		)
 		bom_doc.insert()
@@ -653,7 +814,7 @@ def get_palette_catalog(search=""):
 
 	items = frappe.get_all(
 		"Item",
-		fields=["name", "item_code", "item_name", "stock_uom", "valuation_rate", "last_purchase_rate", "default_bom", "is_stock_item"],
+		fields=["name", "item_code", "item_name", "image", "stock_uom", "valuation_rate", "last_purchase_rate", "default_bom", "is_stock_item"],
 		filters=item_filters,
 		or_filters=or_item_filters,
 		order_by="modified desc",
@@ -661,7 +822,7 @@ def get_palette_catalog(search=""):
 	)
 	boms = frappe.get_all(
 		"BOM",
-		fields=["name", "item", "item_name", "uom", "quantity", "is_default"],
+		fields=["name", "item", "item_name", "image", "uom", "quantity", "is_default"],
 		filters=bom_filters,
 		or_filters=or_bom_filters,
 		order_by="is_default desc, modified desc",
@@ -687,18 +848,55 @@ def get_item_stock_details(
 	buying_price_list=None,
 	currency=None,
 	rm_cost_as_per="Valuation Rate",
+	conversion_rate=1,
+	plc_conversion_rate=1,
+	set_rate_of_sub_assembly_item_based_on_bom=1,
+	node_type="Raw Material",
+	uom=None,
+	valuation_type=None,
+	cost_allocation_per=0,
+	generated_bom=None,
 ):
-	"""Fetch live Bin available/reserved stock and unit price for a single item node."""
+	"""Fetch live Bin available/reserved stock and BOM-configured unit price for a single item node."""
 	frappe.has_permission("Visual BOM Builder", "read", throw=True)
 	if not item_code:
 		return {}
 	item = _get_items_map([item_code]).get(item_code, {})
 	stock_by_key = _get_stock_map([item_code], company)
 	stock = _resolve_stock(stock_by_key, item_code, warehouse or None)
-	prices_by_code = _get_item_prices_map([item_code], buying_price_list, currency)
-	fake_node = frappe._dict({"item_code": item_code, "rate": flt(rate)})
+	stock_uom = item.get("stock_uom") or uom or ""
+	eff_uom = uom or stock_uom
+	conv = (
+		flt(get_conversion_factor(item_code, eff_uom).get("conversion_factor")) or 1.0
+		if eff_uom and stock_uom and eff_uom != stock_uom
+		else 1.0
+	)
+	bom_proxy = _make_bom_cost_proxy(
+		{
+			"company": company,
+			"currency": currency,
+			"conversion_rate": conversion_rate,
+			"rm_cost_as_per": rm_cost_as_per or "Valuation Rate",
+			"buying_price_list": buying_price_list,
+			"plc_conversion_rate": plc_conversion_rate,
+			"set_rate_of_sub_assembly_item_based_on_bom": set_rate_of_sub_assembly_item_based_on_bom,
+			"warehouse": warehouse,
+		}
+	)
+	fake_node = frappe._dict(
+		{
+			"item_code": item_code,
+			"node_type": node_type,
+			"qty": flt(qty) or 1,
+			"uom": eff_uom,
+			"rate": flt(rate),
+			"valuation_type": valuation_type,
+			"cost_allocation_per": flt(cost_allocation_per),
+			"generated_bom": generated_bom,
+		}
+	)
 	unit_price, rate_basis = _resolve_unit_price_with_basis(
-		fake_node, prices_by_code, item, stock, rm_cost_as_per or "Valuation Rate"
+		fake_node, item, bom_proxy, warehouse or None, conv
 	)
 	metrics = _compute_stock_metrics(flt(qty) or 1, stock["available_stock"], stock["reserved_stock"], unit_price)
 	metrics.update(
@@ -706,7 +904,8 @@ def get_item_stock_details(
 			"unit_price": unit_price,
 			"rate_basis": rate_basis,
 			"effective_warehouse": warehouse or "",
-			"stock_uom": item.get("stock_uom") or "",
+			"stock_uom": stock_uom,
+			"image": item.get("image") or "",
 		}
 	)
 	return metrics

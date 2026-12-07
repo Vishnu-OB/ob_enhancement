@@ -19,10 +19,16 @@
   "rate",
   "amount",
   "generated_bom",
+  "valuation_type",
+  "cost_allocation_per",
+  "process_loss_per",
   "scrap_items_json",
   "section_break_operation",
   "operation",
+  "sequence_id",
+  "workstation_type",
   "workstation",
+  "hour_rate",
   "time_in_mins",
   "operating_cost",
   "section_break_layout",
@@ -45,7 +51,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Node Type",
-   "options": "Finished Good\nSub-BOM\nOperation\nRaw Material\nBy-Product\nScrap",
+   "options": "Finished Good\nSub-BOM\nOperation\nRaw Material\nCo-Product\nBy-Product\nScrap\nAdditional Finished Good",
    "reqd": 1
   },
   {
@@ -120,6 +126,25 @@
    "read_only": 1
   },
   {
+   "default": "Valuation Rate",
+   "fieldname": "valuation_type",
+   "fieldtype": "Select",
+   "label": "Valuation Type",
+   "options": "Valuation Rate\n% of Component Cost\nManual"
+  },
+  {
+   "default": "0",
+   "fieldname": "cost_allocation_per",
+   "fieldtype": "Percent",
+   "label": "Cost Allocation %"
+  },
+  {
+   "default": "0",
+   "fieldname": "process_loss_per",
+   "fieldtype": "Percent",
+   "label": "Process Loss %"
+  },
+  {
    "fieldname": "scrap_items_json",
    "fieldtype": "Small Text",
    "label": "Scrap & By-Products JSON"
@@ -136,10 +161,27 @@
    "options": "Operation"
   },
   {
+   "fieldname": "sequence_id",
+   "fieldtype": "Int",
+   "label": "Sequence ID"
+  },
+  {
+   "fieldname": "workstation_type",
+   "fieldtype": "Link",
+   "label": "Workstation Type",
+   "options": "Workstation Type"
+  },
+  {
    "fieldname": "workstation",
    "fieldtype": "Link",
    "label": "Workstation",
    "options": "Workstation"
+  },
+  {
+   "default": "0",
+   "fieldname": "hour_rate",
+   "fieldtype": "Currency",
+   "label": "Hour Rate"
   },
   {
    "default": "0",
@@ -186,7 +228,7 @@
  "index_web_pages_for_search": 0,
  "istable": 1,
  "links": [],
- "modified": "2026-12-02 12:00:00.000000",
+ "modified": "2026-12-07 12:45:00.000000",
  "modified_by": "Administrator",
  "module": "Ob Enhancement",
  "name": "Visual BOM Node",
