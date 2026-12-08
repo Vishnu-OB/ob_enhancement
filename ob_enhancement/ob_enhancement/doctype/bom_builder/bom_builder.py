@@ -1,6 +1,7 @@
 # Copyright (c) 2026, vishnu and contributors
 # For license information, please see license.txt
 
+import hashlib
 import json
 
 import frappe
@@ -8,12 +9,14 @@ from erpnext.manufacturing.doctype.bom.bom import get_bom_item_rate, get_valuati
 from erpnext.stock.get_item_details import get_conversion_factor
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import cint, flt
+from frappe.utils import cint, cstr, flt, now_datetime, strip_html
 
 SECONDARY_TYPES = {"Co-Product", "By-Product", "Scrap", "Additional Finished Good"}
 BOM_CONTAINER_TYPES = {"Finished Good", "Sub-BOM"}
 PARENT_CAPABLE_TYPES = {"Finished Good", "Sub-BOM", "Operation"}
 VALID_NODE_TYPES = {"Finished Good", "Sub-BOM", "Operation", "Raw Material"} | SECONDARY_TYPES
+LOCKED_STATUSES = {"Generating", "Generated", "Archived"}
+APPROVER_ROLES = {"System Manager", "Manufacturing Manager"}
 COST_CONFIG_FIELDS = (
 	"company",
 	"currency",
@@ -28,6 +31,16 @@ COST_CONFIG_FIELDS = (
 
 class BOMBuilder(Document):
 	def validate(self):
+		if not self.is_new() and not getattr(self.flags, "ignore_lock", False):
+			prev = self.get_doc_before_save()
+			prev_status = prev.status if prev else frappe.db.get_value("BOM Builder", self.name, "status")
+			if prev_status in LOCKED_STATUSES:
+				frappe.throw(
+					_("BOM Builder {0} is locked in {1} status. Create a new revision to edit.").format(
+						self.name, prev_status
+					)
+				)
+
 		if not self.company:
 			self.company = frappe.defaults.get_user_default("Company")
 
@@ -65,6 +78,12 @@ class BOMBuilder(Document):
 
 		self._validate_structure()
 		self._update_amounts()
+		if (
+			self.previous_revision
+			and self.status not in LOCKED_STATUSES
+			and not getattr(self.flags, "ignore_lock", False)
+		):
+			self.change_log = _compute_revision_diff(self.previous_revision, self)
 
 	def _validate_structure(self):
 		nodes = list(self.nodes or [])
@@ -456,6 +475,11 @@ def get_enriched_graph(builder_name):
 			),
 			"status": builder.status,
 			"version": builder.version,
+			"previous_revision": builder.previous_revision,
+			"approved_by": builder.approved_by,
+			"approved_on": str(builder.approved_on) if builder.approved_on else "",
+			"change_log": builder.change_log or "",
+			"generation_error": builder.generation_error or "",
 			"allow_shortage_override": builder.allow_shortage_override,
 			"generated_bom": builder.generated_bom,
 		},
@@ -464,10 +488,93 @@ def get_enriched_graph(builder_name):
 	}
 
 
+def _node_desc(node):
+	name = node.node_label or node.item_code or node.operation or node.node_id
+	return f"{node.node_type} '{name}'"
+
+
+def _compute_revision_diff(prev_name, curr_doc):
+	"""Return a human-readable list of header and node changes vs the previous revision."""
+	if not prev_name or not frappe.db.exists("BOM Builder", prev_name):
+		return ""
+	prev_doc = frappe.get_doc("BOM Builder", prev_name)
+	changes = []
+
+	header_checks = (
+		("quantity", "Production Qty", flt),
+		("warehouse", "Default Warehouse", cstr),
+		("currency", "Currency", cstr),
+		("rm_cost_as_per", "RM Cost Based On", cstr),
+		("buying_price_list", "Price List", cstr),
+		("set_rate_of_sub_assembly_item_based_on_bom", "Sub-Assembly BOM Rate", cint),
+	)
+	for field, label, cast in header_checks:
+		old_val, new_val = cast(prev_doc.get(field)), cast(curr_doc.get(field))
+		if old_val != new_val:
+			o_disp = f"{old_val:g}" if cast is flt else (old_val or "-")
+			n_disp = f"{new_val:g}" if cast is flt else (new_val or "-")
+			changes.append(f"~ {label}: {o_disp} -> {n_disp}")
+
+	prev_map = {n.node_id: n for n in prev_doc.nodes or []}
+	curr_map = {n.node_id: n for n in curr_doc.nodes or []}
+
+	for nid, node in curr_map.items():
+		if nid not in prev_map:
+			detail = f"{flt(node.time_in_mins):g}m" if node.node_type == "Operation" else f"{flt(node.qty):g} {node.uom or ''}".strip()
+			changes.append(f"+ Added {_node_desc(node)} ({detail})")
+
+	for nid, node in prev_map.items():
+		if nid not in curr_map:
+			changes.append(f"- Removed {_node_desc(node)}")
+
+	node_checks = (
+		("item_code", "Item", cstr),
+		("qty", "Qty", flt),
+		("uom", "UOM", cstr),
+		("warehouse", "Warehouse", cstr),
+		("rate", "Rate", flt),
+		("operation", "Operation", cstr),
+		("sequence_id", "Seq", cint),
+		("workstation_type", "WS Type", cstr),
+		("workstation", "Workstation", cstr),
+		("time_in_mins", "Time (mins)", flt),
+		("operating_cost", "Op. Cost", flt),
+		("parent_node", "Parent", cstr),
+		("valuation_type", "Valuation Type", cstr),
+		("cost_allocation_per", "Cost Alloc %", flt),
+		("process_loss_per", "Process Loss %", flt),
+	)
+	for nid, curr in curr_map.items():
+		prev = prev_map.get(nid)
+		if not prev:
+			continue
+		node_diffs = []
+		for field, label, cast in node_checks:
+			old_val, new_val = cast(prev.get(field)), cast(curr.get(field))
+			if old_val != new_val:
+				o_disp = f"{old_val:g}" if cast is flt else (old_val or "-")
+				n_disp = f"{new_val:g}" if cast is flt else (new_val or "-")
+				node_diffs.append(f"{label} {o_disp} -> {n_disp}")
+		if node_diffs:
+			changes.append(f"~ Updated {_node_desc(curr)}: {', '.join(node_diffs)}")
+
+	if not changes:
+		return _("No changes from Rev {0} yet.").format(cint(prev_doc.version or 1))
+	if len(changes) > 50:
+		return "\n".join(changes[:50]) + f"\n...and {len(changes) - 50} more change(s)"
+	return "\n".join(changes)
+
+
 @frappe.whitelist()
 def save_builder_nodes(builder_name, nodes, builder_fields=None):
 	builder = frappe.get_doc("BOM Builder", builder_name)
 	frappe.has_permission("BOM Builder", "write", doc=builder, throw=True)
+	if builder.status in LOCKED_STATUSES:
+		frappe.throw(
+			_("BOM Builder {0} is locked in {1} status. Create a new revision to edit.").format(
+				builder.name, builder.status
+			)
+		)
 
 	if builder_fields:
 		fields_dict = json.loads(builder_fields) if isinstance(builder_fields, str) else builder_fields
@@ -505,6 +612,7 @@ def save_builder_nodes(builder_name, nodes, builder_fields=None):
 				"warehouse": n.get("warehouse"),
 				"rate": flt(n.get("rate")),
 				"generated_bom": n.get("generated_bom"),
+				"last_generated_hash": n.get("last_generated_hash"),
 				"valuation_type": n.get("valuation_type") or "Valuation Rate",
 				"cost_allocation_per": flt(n.get("cost_allocation_per")),
 				"process_loss_per": flt(n.get("process_loss_per")),
@@ -523,6 +631,13 @@ def save_builder_nodes(builder_name, nodes, builder_fields=None):
 			},
 		)
 
+	# Any edit after validation, approval, or failure returns to Draft so it is re-checked and re-approved
+	if builder.status in ("Validated", "Approved", "Failed"):
+		builder.status = "Draft"
+		builder.approved_by = None
+		builder.approved_on = None
+		builder.generation_error = ""
+
 	builder.save()
 	return get_enriched_graph(builder.name)
 
@@ -532,11 +647,114 @@ def validate_design(builder_name):
 	builder = frappe.get_doc("BOM Builder", builder_name)
 	frappe.has_permission("BOM Builder", "write", doc=builder, throw=True)
 	result = _run_design_validation(builder)
-	if result["valid"] and builder.status == "Draft":
+	if result["valid"] and builder.status in ("Draft", "Failed"):
 		builder.status = "Validated"
+		builder.generation_error = ""
 		builder.save()
 		result["status"] = builder.status
 	return result
+
+
+@frappe.whitelist()
+def approve_design(builder_name):
+	"""Validate and approve a BOM Builder design before BOM generation."""
+	builder = frappe.get_doc("BOM Builder", builder_name)
+	frappe.has_permission("BOM Builder", "write", doc=builder, throw=True)
+	if frappe.session.user != "Administrator" and not (set(frappe.get_roles()) & APPROVER_ROLES):
+		frappe.throw(
+			_("Only a Manufacturing Manager or System Manager can approve a BOM Builder design."),
+			frappe.PermissionError,
+		)
+	if builder.status in LOCKED_STATUSES:
+		frappe.throw(_("Design {0} is locked in {1} status.").format(builder.name, builder.status))
+
+	validation = _run_design_validation(builder)
+	if not validation["valid"]:
+		frappe.throw("<br>".join(validation["errors"]), title=_("Validation Failed"))
+
+	builder.status = "Approved"
+	builder.approved_by = frappe.session.user
+	builder.approved_on = now_datetime()
+	builder.generation_error = ""
+	builder.flags.ignore_lock = True
+	builder.save()
+	return get_enriched_graph(builder.name)
+
+
+@frappe.whitelist()
+def create_revision(builder_name):
+	"""Clone a Generated BOM Builder into a new Draft revision and archive the source."""
+	source = frappe.get_doc("BOM Builder", builder_name)
+	frappe.has_permission("BOM Builder", "read", doc=source, throw=True)
+	frappe.has_permission("BOM Builder", "create", throw=True)
+	if source.status != "Generated":
+		existing = frappe.db.get_value("BOM Builder", {"previous_revision": source.name}, "name")
+		if existing:
+			frappe.throw(_("Revision {0} already exists from {1}.").format(existing, source.name))
+		frappe.throw(_("Only Generated designs can create a new revision."))
+
+	rev = frappe.new_doc("BOM Builder")
+	for field in (
+		"title",
+		"finished_good",
+		"quantity",
+		"company",
+		"warehouse",
+		"currency",
+		"buying_price_list",
+		"price_list_currency",
+		"plc_conversion_rate",
+		"rm_cost_as_per",
+		"conversion_rate",
+		"set_rate_of_sub_assembly_item_based_on_bom",
+		"allow_shortage_override",
+		"generated_bom",
+		"notes",
+	):
+		rev.set(field, source.get(field))
+	rev.version = cint(source.version or 1) + 1
+	rev.previous_revision = source.name
+	rev.status = "Draft"
+
+	for n in source.nodes or []:
+		row_dict = {
+			k: n.get(k)
+			for k in (
+				"node_id",
+				"node_type",
+				"node_label",
+				"parent_node",
+				"item_code",
+				"qty",
+				"uom",
+				"warehouse",
+				"rate",
+				"generated_bom",
+				"last_generated_hash",
+				"valuation_type",
+				"cost_allocation_per",
+				"process_loss_per",
+				"scrap_items_json",
+				"operation",
+				"sequence_id",
+				"workstation_type",
+				"workstation",
+				"hour_rate",
+				"time_in_mins",
+				"operating_cost",
+				"pos_x",
+				"pos_y",
+				"is_collapsed",
+				"is_expanded_details",
+			)
+		}
+		rev.append("nodes", row_dict)
+
+	rev.insert()
+	source.status = "Archived"
+	source.flags.ignore_lock = True
+	source.save()
+	return get_enriched_graph(rev.name)
 
 
 def _run_design_validation(builder):
@@ -617,123 +835,85 @@ def _run_design_validation(builder):
 	}
 
 
-@frappe.whitelist()
-def generate_boms(builder_name, submit_boms=0):
-	builder = frappe.get_doc("BOM Builder", builder_name)
-	frappe.has_permission("BOM Builder", "write", doc=builder, throw=True)
-	frappe.has_permission("BOM", "create", throw=True)
-	if cint(submit_boms):
-		frappe.has_permission("BOM", "submit", throw=True)
+def _compute_bom_payload_hash(builder, bnode, header_fields, item_rows, op_rows, secondary_rows):
+	payload = {
+		"item": bnode.item_code,
+		"company": builder.company,
+		"header": header_fields,
+		"items": item_rows,
+		"operations": op_rows,
+		"secondary_items": secondary_rows,
+	}
+	return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
-	validation = _run_design_validation(builder)
-	if not validation["valid"]:
-		frappe.throw("<br>".join(validation["errors"]), title=_("Validation Failed"))
 
-	if validation["shortages"] and not cint(builder.allow_shortage_override):
-		msg = "<br>".join(validation["warnings"])
-		frappe.throw(
-			msg + "<br><br>" + _("Enable 'Allow Generation on Stock Shortage' to proceed anyway."),
-			title=_("Insufficient Stock"),
+def _can_reuse_generated_bom(bnode, payload_hash, submit_boms):
+	if not bnode.generated_bom or bnode.last_generated_hash != payload_hash:
+		return False
+	meta = frappe.db.get_value(
+		"BOM", bnode.generated_bom, ["item", "docstatus", "is_active"], as_dict=True
+	)
+	if not meta or meta.item != bnode.item_code or meta.docstatus == 2 or not meta.is_active:
+		return False
+	if submit_boms and meta.docstatus != 1:
+		return False
+	return True
+
+
+def _build_bom_inputs(builder, bnode, children_map):
+	item_children, op_children, secondary_children = _collect_bom_children(bnode.node_id, children_map)
+	# When multiple operations are grouped under one OP node, assign materials overall to the BOM rather than one operation
+	direct_ops = [c for c in children_map.get(bnode.node_id, []) if c.node_type == "Operation"]
+	assign_op_on_items = len(direct_ops) == 1
+	item_rows = [
+		{
+			"item_code": c.item_code,
+			"qty": flt(c.qty),
+			"uom": c.uom,
+			"source_warehouse": c.warehouse or builder.warehouse,
+			"bom_no": c.generated_bom if c.node_type == "Sub-BOM" else None,
+			"operation": op_name if assign_op_on_items else None,
+			"rate": flt(c.rate) if flt(c.rate) > 0 else None,
+		}
+		for c, op_name in item_children
+	]
+	op_children.sort(key=lambda c: (cint(c.sequence_id), c.idx or 0))
+	op_rows = [
+		{
+			"operation": c.operation,
+			"sequence_id": cint(c.sequence_id),
+			"workstation_type": c.workstation_type,
+			"workstation": c.workstation,
+			"hour_rate": flt(c.hour_rate),
+			"time_in_mins": flt(c.time_in_mins),
+			"operating_cost": flt(c.operating_cost),
+		}
+		for c in op_children
+	]
+
+	secondary_rows = []
+	for c in secondary_children:
+		stock_uom = frappe.get_cached_value("Item", c.item_code, "stock_uom")
+		sec_uom = c.uom or stock_uom
+		sec_conv = (
+			flt(get_conversion_factor(c.item_code, sec_uom).get("conversion_factor")) or 1.0
+			if sec_uom and stock_uom and sec_uom != stock_uom
+			else 1.0
 		)
-
-	nodes_by_id = {n.node_id: n for n in builder.nodes or []}
-	children_map = {}
-	for n in builder.nodes or []:
-		if n.parent_node:
-			children_map.setdefault(n.parent_node, []).append(n)
-
-	def get_depth(node_id):
-		d = 0
-		curr = nodes_by_id.get(node_id)
-		while curr and curr.parent_node:
-			d += 1
-			curr = nodes_by_id.get(curr.parent_node)
-		return d
-
-	bom_nodes = [n for n in builder.nodes if n.node_type in BOM_CONTAINER_TYPES]
-	bom_nodes.sort(key=lambda n: get_depth(n.node_id), reverse=True)
-
-	generated_summary = []
-	for bnode in bom_nodes:
-		item_children, op_children, secondary_children = _collect_bom_children(bnode.node_id, children_map)
-		# When multiple operations are grouped under one OP node, assign materials overall to the BOM rather than one operation
-		direct_ops = [c for c in children_map.get(bnode.node_id, []) if c.node_type == "Operation"]
-		assign_op_on_items = len(direct_ops) == 1
-		item_rows = [
+		val_type = c.valuation_type or ("Manual" if flt(c.rate) > 0 else "Valuation Rate")
+		secondary_rows.append(
 			{
+				"secondary_item_type": c.node_type,
 				"item_code": c.item_code,
 				"qty": flt(c.qty),
-				"uom": c.uom,
-				"source_warehouse": c.warehouse or builder.warehouse,
-				"bom_no": c.generated_bom if c.node_type == "Sub-BOM" else None,
-				"operation": op_name if assign_op_on_items else None,
-				"rate": flt(c.rate) if flt(c.rate) > 0 else None,
+				"uom": sec_uom,
+				"conversion_factor": sec_conv,
+				"valuation_type": val_type,
+				"cost_allocation_per": flt(c.cost_allocation_per) if val_type == "% of Component Cost" else 0,
+				"process_loss_per": flt(c.process_loss_per),
+				"cost": flt(c.rate) if val_type == "Manual" else 0,
 			}
-			for c, op_name in item_children
-		]
-		op_children.sort(key=lambda c: (cint(c.sequence_id), c.idx or 0))
-		op_rows = [
-			{
-				"operation": c.operation,
-				"sequence_id": cint(c.sequence_id),
-				"workstation_type": c.workstation_type,
-				"workstation": c.workstation,
-				"hour_rate": flt(c.hour_rate),
-				"time_in_mins": flt(c.time_in_mins),
-				"operating_cost": flt(c.operating_cost),
-			}
-			for c in op_children
-		]
-
-		secondary_rows = []
-		for c in secondary_children:
-			stock_uom = frappe.get_cached_value("Item", c.item_code, "stock_uom")
-			sec_uom = c.uom or stock_uom
-			sec_conv = (
-				flt(get_conversion_factor(c.item_code, sec_uom).get("conversion_factor")) or 1.0
-				if sec_uom and stock_uom and sec_uom != stock_uom
-				else 1.0
-			)
-			val_type = c.valuation_type or ("Manual" if flt(c.rate) > 0 else "Valuation Rate")
-			secondary_rows.append(
-				{
-					"secondary_item_type": c.node_type,
-					"item_code": c.item_code,
-					"qty": flt(c.qty),
-					"uom": sec_uom,
-					"conversion_factor": sec_conv,
-					"valuation_type": val_type,
-					"cost_allocation_per": flt(c.cost_allocation_per) if val_type == "% of Component Cost" else 0,
-					"process_loss_per": flt(c.process_loss_per),
-					"cost": flt(c.rate) if val_type == "Manual" else 0,
-				}
-			)
-
-		bom_doc = _upsert_bom_for_node(
-			builder, bnode, item_rows, op_rows, secondary_rows, cint(submit_boms)
 		)
-		bnode.generated_bom = bom_doc.name
-		generated_summary.append({"node_id": bnode.node_id, "item_code": bnode.item_code, "bom": bom_doc.name})
-
-	root_node = next((n for n in bom_nodes if n.node_type == "Finished Good"), None)
-	if root_node:
-		builder.generated_bom = root_node.generated_bom
-	builder.status = "Generated"
-	builder.save()
-
-	return {
-		"generated_bom": builder.generated_bom,
-		"boms": generated_summary,
-		"status": builder.status,
-	}
-
-
-def _upsert_bom_for_node(builder, bnode, item_rows, op_rows, secondary_rows, submit_bom):
-	bom_doc = None
-	if bnode.generated_bom and frappe.db.exists("BOM", bnode.generated_bom):
-		candidate = frappe.get_doc("BOM", bnode.generated_bom)
-		if candidate.docstatus == 0:
-			bom_doc = candidate
 
 	header_fields = {
 		"quantity": flt(bnode.qty) or 1,
@@ -748,8 +928,197 @@ def _upsert_bom_for_node(builder, bnode, item_rows, op_rows, secondary_rows, sub
 		"default_target_warehouse": builder.warehouse,
 		"with_operations": 1 if op_rows else 0,
 	}
+	return header_fields, item_rows, op_rows, secondary_rows
+
+
+@frappe.whitelist()
+def generate_boms(builder_name, submit_boms=0, run_async=1):
+	builder = frappe.get_doc("BOM Builder", builder_name)
+	frappe.has_permission("BOM Builder", "write", doc=builder, throw=True)
+	frappe.has_permission("BOM", "create", throw=True)
+	if cint(submit_boms):
+		frappe.has_permission("BOM", "submit", throw=True)
+
+	if builder.status in LOCKED_STATUSES:
+		frappe.throw(
+			_("BOM Builder {0} is locked ({1}). Create a new revision to regenerate.").format(
+				builder.name, builder.status
+			)
+		)
+	if builder.status != "Approved" and not (builder.status == "Failed" and builder.approved_by):
+		frappe.throw(_("Design must be Approved before generating BOMs."))
+
+	validation = _run_design_validation(builder)
+	if not validation["valid"]:
+		frappe.throw("<br>".join(validation["errors"]), title=_("Validation Failed"))
+
+	if validation["shortages"] and not cint(builder.allow_shortage_override):
+		msg = "<br>".join(validation["warnings"])
+		frappe.throw(
+			msg + "<br><br>" + _("Enable 'Allow Generation on Stock Shortage' to proceed anyway."),
+			title=_("Insufficient Stock"),
+		)
+
+	use_async = bool(cint(run_async)) and not frappe.flags.in_test
+	builder.status = "Generating"
+	builder.generation_error = ""
+	builder.flags.ignore_lock = True
+	builder.save()
+
+	result = frappe.enqueue(
+		"ob_enhancement.ob_enhancement.doctype.bom_builder.bom_builder.run_bom_generation_job",
+		queue="default",
+		timeout=1500,
+		at_front=use_async,
+		now=not use_async,
+		enqueue_after_commit=use_async,
+		deduplicate=use_async,
+		job_id=f"bom_gen:{builder.name}" if use_async else None,
+		builder_name=builder.name,
+		submit_boms=cint(submit_boms),
+		user=frappe.session.user,
+	)
+	if use_async:
+		return {"queued": True, "status": "Generating", "builder_name": builder.name}
+	return result
+
+
+def run_bom_generation_job(builder_name, submit_boms=0, user=None):
+	"""Generate/reuse ERPNext BOMs bottom-up and deactivate superseded BOMs top-down."""
+	target_user = user or frappe.session.user
+	frappe.db.savepoint("bom_builder_gen")
+	try:
+		builder = frappe.get_doc("BOM Builder", builder_name)
+		nodes_by_id = {n.node_id: n for n in builder.nodes or []}
+		children_map = {}
+		for n in builder.nodes or []:
+			if n.parent_node:
+				children_map.setdefault(n.parent_node, []).append(n)
+
+		def get_depth(node_id):
+			d = 0
+			curr = nodes_by_id.get(node_id)
+			while curr and curr.parent_node:
+				d += 1
+				curr = nodes_by_id.get(curr.parent_node)
+			return d
+
+		bom_nodes = [n for n in builder.nodes if n.node_type in BOM_CONTAINER_TYPES]
+		bom_nodes.sort(key=lambda n: get_depth(n.node_id), reverse=True)
+
+		generated_summary = []
+		boms_to_deactivate = []
+		total = len(bom_nodes)
+
+		for idx, bnode in enumerate(bom_nodes, start=1):
+			frappe.publish_realtime(
+				"bom_builder_generation",
+				{
+					"builder_name": builder_name,
+					"status": "Generating",
+					"progress": idx,
+					"total": total,
+					"current_item": bnode.item_code,
+				},
+				user=target_user,
+			)
+			header_fields, item_rows, op_rows, secondary_rows = _build_bom_inputs(
+				builder, bnode, children_map
+			)
+			payload_hash = _compute_bom_payload_hash(
+				builder, bnode, header_fields, item_rows, op_rows, secondary_rows
+			)
+
+			if _can_reuse_generated_bom(bnode, payload_hash, cint(submit_boms)):
+				generated_summary.append(
+					{
+						"node_id": bnode.node_id,
+						"item_code": bnode.item_code,
+						"bom": bnode.generated_bom,
+						"action": "reused",
+					}
+				)
+				continue
+
+			prev_bom = bnode.generated_bom
+			bom_doc, was_created = _upsert_bom_for_node(
+				builder, bnode, header_fields, item_rows, op_rows, secondary_rows, cint(submit_boms)
+			)
+			bnode.generated_bom = bom_doc.name
+			bnode.last_generated_hash = payload_hash
+			if cint(submit_boms) and prev_bom and prev_bom != bom_doc.name:
+				boms_to_deactivate.append((get_depth(bnode.node_id), prev_bom))
+			generated_summary.append(
+				{
+					"node_id": bnode.node_id,
+					"item_code": bnode.item_code,
+					"bom": bom_doc.name,
+					"action": "created" if was_created else "updated",
+				}
+			)
+
+		# Deactivate parent BOMs before child BOMs so ERPNext's active-link check passes
+		boms_to_deactivate.sort(key=lambda t: t[0])
+		deactivated_boms = []
+		for _depth, old_bom in boms_to_deactivate:
+			if frappe.db.exists("BOM", old_bom):
+				old_doc = frappe.get_doc("BOM", old_bom)
+				if old_doc.docstatus == 1 and (old_doc.is_active or old_doc.is_default):
+					old_doc.is_active = 0
+					old_doc.is_default = 0
+					old_doc.save()
+					deactivated_boms.append(old_bom)
+
+		root_node = next((n for n in bom_nodes if n.node_type == "Finished Good"), None)
+		if root_node:
+			builder.generated_bom = root_node.generated_bom
+		builder.status = "Generated"
+		builder.generation_error = ""
+		builder.flags.ignore_lock = True
+		builder.save()
+
+		result = {
+			"generated_bom": builder.generated_bom,
+			"boms": generated_summary,
+			"deactivated_boms": deactivated_boms,
+			"status": builder.status,
+		}
+		frappe.publish_realtime(
+			"bom_builder_generation",
+			{"builder_name": builder_name, **result},
+			user=target_user,
+		)
+		return result
+	except Exception as exc:
+		frappe.db.rollback(save_point="bom_builder_gen")
+		frappe.local.message_log = []
+		err_msg = strip_html(cstr(exc)).strip() or str(exc) or exc.__class__.__name__
+		frappe.log_error(
+			title=_("BOM Builder Generation Failed: {0}").format(builder_name),
+			message=frappe.get_traceback(),
+		)
+		builder = frappe.get_doc("BOM Builder", builder_name)
+		builder.status = "Failed"
+		builder.generation_error = err_msg[:1000]
+		builder.flags.ignore_lock = True
+		builder.save()
+		frappe.publish_realtime(
+			"bom_builder_generation",
+			{"builder_name": builder_name, "status": "Failed", "error": err_msg},
+			user=target_user,
+		)
+		return {"builder_name": builder_name, "status": "Failed", "error": err_msg}
+
+
+def _upsert_bom_for_node(builder, bnode, header_fields, item_rows, op_rows, secondary_rows, submit_bom):
+	bom_doc = None
+	if bnode.generated_bom and frappe.db.exists("BOM", bnode.generated_bom):
+		candidate = frappe.get_doc("BOM", bnode.generated_bom)
+		if candidate.docstatus == 0 and candidate.item == bnode.item_code:
+			bom_doc = candidate
 
 	if bom_doc:
+		was_created = False
 		bom_doc.update(header_fields)
 		for table_name, rows in (("items", item_rows), ("operations", op_rows), ("secondary_items", secondary_rows)):
 			bom_doc.set(table_name, [])
@@ -757,6 +1126,7 @@ def _upsert_bom_for_node(builder, bnode, item_rows, op_rows, secondary_rows, sub
 				bom_doc.append(table_name, r)
 		bom_doc.save()
 	else:
+		was_created = True
 		bom_doc = frappe.get_doc(
 			{
 				"doctype": "BOM",
@@ -774,7 +1144,7 @@ def _upsert_bom_for_node(builder, bnode, item_rows, op_rows, secondary_rows, sub
 
 	if submit_bom and bom_doc.docstatus == 0:
 		bom_doc.submit()
-	return bom_doc
+	return bom_doc, was_created
 
 
 def _collect_bom_children(bnode_id, children_map):

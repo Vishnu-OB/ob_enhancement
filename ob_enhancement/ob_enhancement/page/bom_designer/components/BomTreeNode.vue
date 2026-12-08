@@ -166,7 +166,7 @@ function add_from_op_menu(type) {
 					]"
 					:aria-pressed="is_selected"
 					@click.stop="chart.select_node(id)"
-					@pointerdown.stop="node.node_type !== 'Finished Good' && chart.start_pointer_drag({ kind: 'move_node', node_id: id, label: title }, $event)"
+					@pointerdown.stop="!chart.is_locked?.value && node.node_type !== 'Finished Good' && chart.start_pointer_drag({ kind: 'move_node', node_id: id, label: title }, $event)"
 				>
 					<span class="relative flex shrink-0">
 						<Avatar :key="node.image || ''" :image="node.image || undefined" :label="title" size="lg" />
@@ -224,13 +224,13 @@ function add_from_op_menu(type) {
 
 			<!-- Bottom-Center Controls: frappe-ui Dropdown + expand/collapse Button -->
 			<div
-				v-if="!is_leaf_node || (child_count && !hideChildren)"
+				v-if="(!is_leaf_node && !chart.is_locked?.value) || (child_count && !hideChildren)"
 				class="z-10 flex items-center gap-1"
 				:class="horizontal ? 'absolute start-full top-1/2 -ms-3 -translate-y-1/2 flex-col' : 'absolute left-1/2 top-full -mt-2 -translate-x-1/2'"
 				@pointerdown.stop
 				@click.stop
 			>
-				<Dropdown v-if="!is_leaf_node" :options="node_menu_options">
+				<Dropdown v-if="!is_leaf_node && !chart.is_locked?.value" :options="node_menu_options">
 					<Button
 						icon="lucide-plus"
 						variant="outline"
@@ -278,7 +278,7 @@ function add_from_op_menu(type) {
 							<span class="text-[10px] font-bold leading-none">OP</span>
 							<span class="text-[9px] text-ink-gray-5">{{ op_children.length }}</span>
 						</button>
-						<div class="absolute -bottom-2.5 left-1/2 z-20 -translate-x-1/2" @pointerdown.stop @click.stop>
+						<div v-if="!chart.is_locked?.value" class="absolute -bottom-2.5 left-1/2 z-20 -translate-x-1/2" @pointerdown.stop @click.stop>
 							<Dropdown :options="op_menu_options">
 								<Button
 									icon="lucide-plus"

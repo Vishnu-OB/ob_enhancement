@@ -19,6 +19,7 @@
   "rate",
   "amount",
   "generated_bom",
+  "last_generated_hash",
   "valuation_type",
   "cost_allocation_per",
   "process_loss_per",
@@ -126,6 +127,13 @@
    "read_only": 1
   },
   {
+   "fieldname": "last_generated_hash",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Last Generated Hash",
+   "read_only": 1
+  },
+  {
    "default": "Valuation Rate",
    "fieldname": "valuation_type",
    "fieldtype": "Select",
@@ -228,7 +236,7 @@
  "index_web_pages_for_search": 0,
  "istable": 1,
  "links": [],
- "modified": "2026-12-07 17:45:00.000000",
+ "modified": "2026-12-08 11:30:00.000000",
  "modified_by": "Administrator",
  "module": "Ob Enhancement",
  "name": "BOM Node",

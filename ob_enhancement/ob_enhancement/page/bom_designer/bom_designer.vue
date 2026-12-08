@@ -28,6 +28,23 @@ const expanded = reactive(new Set());
 const ops_expanded = reactive(new Set());
 const layout = ref("tree");
 const dirty = ref(false);
+const gen_progress = ref(null);
+const is_locked = computed(() => ["Generating", "Generated", "Archived"].includes(builder.value?.status));
+const STATUS_THEMES = {
+	Draft: "orange",
+	Validated: "blue",
+	Approved: "teal",
+	Generating: "amber",
+	Generated: "green",
+	Failed: "red",
+	Archived: "gray",
+};
+const revision_changes = computed(() =>
+	(builder.value?.change_log || "")
+		.split("\n")
+		.map((s) => s.trim())
+		.filter(Boolean),
+);
 
 const palette_category = ref("raw_material");
 const sub_bom_filter = ref("boms");
@@ -93,6 +110,7 @@ const DRAWER_TABS = [
 	{ value: "details", label: __("Details") },
 	{ value: "summary", label: __("Materials") },
 	{ value: "cost_config", label: __("Cost Config") },
+	{ value: "changes", label: __("Revisions") },
 ];
 
 const SUB_BOM_TABS = computed(() => [
@@ -214,7 +232,7 @@ const is_selected_leaf = computed(() => is_leaf_type(selected_node.value?.node_t
 
 const builder_options = computed(() =>
 	builders.value.map((b) => ({
-		label: `${b.title || b.finished_good} (${b.name})`,
+		label: `${b.title || b.finished_good} · Rev ${b.version || 1} (${b.name})`,
 		value: b.name,
 	})),
 );
@@ -225,7 +243,7 @@ function format_curr(val) {
 
 async function load_builders() {
 	builders.value = await frappe.db.get_list("BOM Builder", {
-		fields: ["name", "title", "finished_good", "status"],
+		fields: ["name", "title", "finished_good", "status", "version"],
 		order_by: "modified desc",
 		limit: 50,
 	});
@@ -307,7 +325,7 @@ function toggle_expand(id) {
 		expanded.add(id);
 		if (n) n.is_collapsed = 0;
 	}
-	dirty.value = true;
+	if (!is_locked.value) dirty.value = true;
 }
 
 async function refresh_node_rate_and_stock(node) {
@@ -348,6 +366,7 @@ function select_node(id) {
 }
 
 function add_child(parent, node_type, preset = {}) {
+	if (is_locked.value) return;
 	const id = `n_${Date.now().toString(36)}_${node_seq++}`;
 	const new_node = {
 		node_id: id,
@@ -392,6 +411,7 @@ function add_child(parent, node_type, preset = {}) {
 }
 
 function delete_node(node) {
+	if (is_locked.value) return;
 	const to_remove = new Set([node.node_id]);
 	let added = true;
 	while (added) {
@@ -422,6 +442,7 @@ function delete_node(node) {
 
 function select_catalog_item(key, payload) {
 	selected_palette_key.value = key;
+	if (is_locked.value) return;
 	const target = selected_node.value || root_node.value;
 	if (!target || is_leaf_type(target.node_type)) return;
 	add_child(target, payload.node_type, payload);
@@ -466,7 +487,7 @@ function resolve_drop_target(hit, payload) {
 }
 
 function start_pointer_drag(payload, event) {
-	if (event.button !== 0) return;
+	if (is_locked.value || event.button !== 0) return;
 	drag_state.active = true;
 	drag_state.payload = payload;
 	drag_state.label = payload.label || payload.node_label || "";
@@ -637,7 +658,7 @@ async function on_price_list_change() {
 }
 
 async function save_design() {
-	if (!builder_name.value) return;
+	if (!builder_name.value || is_locked.value) return;
 	const b = builder.value || {};
 	const builder_fields = {
 		warehouse: b.warehouse || "",
@@ -665,7 +686,7 @@ async function save_design() {
 }
 
 async function validate_design() {
-	if (!builder_name.value) return;
+	if (!builder_name.value || is_locked.value) return;
 	if (dirty.value) await save_design();
 	const res = await frappe.xcall(`${API}.validate_design`, { builder_name: builder_name.value });
 	if (!res) return;
@@ -679,29 +700,88 @@ async function validate_design() {
 	await load_builder(builder_name.value);
 }
 
-function generate_boms(submit = false) {
+async function approve_design() {
+	if (!builder_name.value || is_locked.value) return;
+	if (dirty.value) await save_design();
+	const res = await frappe.xcall(`${API}.approve_design`, { builder_name: builder_name.value });
+	if (res?.builder) {
+		builder.value = res.builder;
+		nodes.value = res.nodes || [];
+		consolidated.value = res.consolidated_materials || [];
+		frappe.show_alert({ message: __("Design approved"), indicator: "green" });
+		await load_builders();
+	}
+}
+
+async function create_revision() {
 	if (!builder_name.value) return;
+	const res = await frappe.xcall(`${API}.create_revision`, { builder_name: builder_name.value });
+	if (res?.builder?.name) {
+		await load_builders();
+		await on_select_builder(res.builder.name);
+		frappe.show_alert({ message: __("Created Revision {0}", [res.builder.version || ""]), indicator: "blue" });
+	}
+}
+
+function show_generated_summary(res, submit = false) {
+	const list = (res.boms || [])
+		.map((b) => {
+			const tag = b.action === "reused" ? ` (${__("reused")})` : "";
+			return `<li><b>${frappe.utils.escape_html(b.item_code)}</b>: <a href="/app/bom/${encodeURIComponent(b.bom)}">${frappe.utils.escape_html(b.bom)}</a>${tag}</li>`;
+		})
+		.join("");
+	frappe.msgprint({
+		title: submit ? __("BOMs Generated & Submitted") : __("BOMs Generated"),
+		indicator: "green",
+		message: `<ul>${list}</ul>`,
+	});
+}
+
+function generate_boms(submit = false) {
+	if (!builder_name.value || is_locked.value) return;
 	const msg = submit
-		? __("Generate and SUBMIT standard ERPNext BOM documents from this visual hierarchy?")
-		: __("Generate or update standard ERPNext BOM documents from this visual hierarchy?");
+		? __("Generate and SUBMIT standard ERPNext BOM documents in the background? Old superseded BOMs will be deactivated.")
+		: __("Generate standard ERPNext BOM documents in the background? Unchanged BOMs will be reused.");
 	frappe.confirm(msg, async () => {
 		if (dirty.value) await save_design();
 		const res = await frappe.xcall(`${API}.generate_boms`, {
 			builder_name: builder_name.value,
 			submit_boms: submit ? 1 : 0,
+			run_async: 1,
 		});
-		if (res) {
-			const list = (res.boms || [])
-				.map((b) => `<li><b>${frappe.utils.escape_html(b.item_code)}</b>: <a href="/app/bom/${encodeURIComponent(b.bom)}">${frappe.utils.escape_html(b.bom)}</a></li>`)
-				.join("");
-			frappe.msgprint({
-				title: submit ? __("BOMs Generated & Submitted") : __("BOMs Generated"),
-				indicator: "green",
-				message: `<ul>${list}</ul>`,
-			});
-			await Promise.all([load_builder(builder_name.value), load_catalog()]);
+		if (!res) return;
+		if (res.queued) {
+			gen_progress.value = { progress: 0, total: nodes.value.filter((n) => n.node_type === "Finished Good" || n.node_type === "Sub-BOM").length, current_item: "" };
+			frappe.show_alert({ message: __("BOM generation started in background"), indicator: "blue" });
+			await Promise.all([load_builder(builder_name.value), load_builders()]);
+		} else if (res.status === "Failed") {
+			await load_builder(builder_name.value);
+			frappe.msgprint({ title: __("BOM Generation Failed"), indicator: "red", message: frappe.utils.escape_html(res.error || __("Unknown error")) });
+		} else {
+			show_generated_summary(res, submit);
+			await Promise.all([load_builder(builder_name.value), load_catalog(), load_builders()]);
 		}
 	});
+}
+
+async function on_generation_event(evt) {
+	if (!evt || evt.builder_name !== builder_name.value) return;
+	if (evt.status === "Generating") {
+		gen_progress.value = { progress: evt.progress, total: evt.total, current_item: evt.current_item };
+		return;
+	}
+	gen_progress.value = null;
+	if (evt.status === "Generated") {
+		show_generated_summary(evt);
+		await Promise.all([load_builder(builder_name.value), load_catalog(), load_builders()]);
+	} else if (evt.status === "Failed") {
+		await Promise.all([load_builder(builder_name.value), load_builders()]);
+		frappe.msgprint({
+			title: __("BOM Generation Failed"),
+			indicator: "red",
+			message: frappe.utils.escape_html(evt.error || __("Background generation failed")),
+		});
+	}
 }
 
 function open_new_dialog() {
@@ -751,6 +831,7 @@ provide("bom_chart", {
 	layout,
 	selected_id,
 	hover_drop_id,
+	is_locked,
 	toggle_expand,
 	toggle_ops_group,
 	toggle_details,
@@ -769,6 +850,7 @@ function on_window_focus() {
 onMounted(async () => {
 	emit("title", __("BOM Designer"));
 	window.addEventListener("focus", on_window_focus);
+	frappe.realtime?.on("bom_builder_generation", on_generation_event);
 	await Promise.all([load_builders(), load_catalog()]);
 	if (props.route?.[1]) {
 		await load_builder(props.route[1]);
@@ -777,33 +859,29 @@ onMounted(async () => {
 	}
 });
 
-const ACTION_ITEMS = computed(() => [
-	{
-		label: __("New Design"),
-		icon: "lucide-plus",
-		onClick: () => open_new_dialog(),
-	},
-	{
-		label: __("Refresh Stock"),
-		icon: "lucide-refresh-cw",
-		onClick: () => load_builder(builder_name.value),
-	},
-	{
-		label: __("Validate"),
-		icon: "lucide-check-circle",
-		onClick: () => validate_design(),
-	},
-	{
-		label: __("Generate & Submit BOMs"),
-		icon: "lucide-check-square",
-		onClick: () => generate_boms(true),
-	},
-]);
+const ACTION_ITEMS = computed(() => {
+	const items = [
+		{ label: __("New Design"), icon: "lucide-plus", onClick: () => open_new_dialog() },
+		{ label: __("Refresh"), icon: "lucide-refresh-cw", onClick: () => load_builder(builder_name.value) },
+	];
+	if (!is_locked.value) {
+		items.push({ label: __("Validate"), icon: "lucide-check-circle", onClick: () => validate_design() });
+		items.push({ label: __("Approve"), icon: "lucide-shield-check", onClick: () => approve_design() });
+	}
+	if (builder.value?.status === "Approved" || builder.value?.status === "Failed") {
+		items.push({ label: __("Generate & Submit BOMs"), icon: "lucide-check-square", onClick: () => generate_boms(true) });
+	}
+	if (builder.value?.status === "Generated") {
+		items.push({ label: __("New Revision"), icon: "lucide-git-branch", onClick: () => create_revision() });
+	}
+	return items;
+});
 
 onBeforeUnmount(() => {
 	window.removeEventListener("focus", on_window_focus);
 	window.removeEventListener("pointermove", on_pointer_move);
 	window.removeEventListener("pointerup", on_pointer_up);
+	frappe.realtime?.off("bom_builder_generation", on_generation_event);
 });
 </script>
 
@@ -817,10 +895,16 @@ onBeforeUnmount(() => {
 			<div class="flex flex-wrap items-center gap-2">
 				<Badge
 					v-if="builder"
-					:theme="builder.status === 'Generated' ? 'green' : builder.status === 'Validated' ? 'blue' : 'orange'"
+					:theme="STATUS_THEMES[builder.status] || 'orange'"
 					size="sm"
 					:label="builder.status"
 				/>
+				<Badge v-if="builder" theme="gray" size="sm" :label="`Rev ${builder.version || 1}`" />
+				<Badge v-if="is_locked" theme="gray" size="sm" :label="__('Locked')" />
+				<span v-if="builder?.status === 'Generating' && gen_progress" class="text-xs text-ink-gray-6">
+					{{ __("Generating") }} {{ gen_progress.progress }}/{{ gen_progress.total }}
+					<span v-if="gen_progress.current_item">· {{ gen_progress.current_item }}</span>
+				</span>
 				<a
 					v-if="builder?.generated_bom"
 					:href="`/app/bom/${encodeURIComponent(builder.generated_bom)}`"
@@ -835,9 +919,28 @@ onBeforeUnmount(() => {
 				<Dropdown :options="ACTION_ITEMS">
 					<Button :label="__('Actions')" icon-right="lucide-chevron-down" size="sm" />
 				</Dropdown>
-				<Button :label="__('Save')" size="sm" @click="save_design" />
-				<Button :label="__('Generate BOMs')" variant="solid" size="sm" @click="generate_boms" />
+				<Button v-if="!is_locked" :label="__('Save')" size="sm" @click="save_design" />
+				<Button v-if="builder?.status === 'Draft'" :label="__('Validate')" variant="solid" size="sm" @click="validate_design" />
+				<Button v-else-if="builder?.status === 'Validated'" :label="__('Approve')" variant="solid" theme="blue" size="sm" @click="approve_design" />
+				<template v-else-if="builder?.status === 'Approved' || builder?.status === 'Failed'">
+					<Button :label="__('Generate BOMs')" variant="solid" size="sm" @click="generate_boms(false)" />
+					<Button :label="__('Generate & Submit')" variant="subtle" size="sm" @click="generate_boms(true)" />
+				</template>
+				<Button v-else-if="builder?.status === 'Generated'" :label="__('New Revision')" variant="solid" size="sm" icon-left="lucide-git-branch" @click="create_revision" />
+				<Button v-else-if="builder?.status === 'Generating'" :label="__('Refresh Status')" size="sm" icon-left="lucide-refresh-cw" @click="load_builder(builder_name)" />
 			</div>
+		</div>
+
+		<!-- Failed Generation Banner -->
+		<div
+			v-if="builder?.status === 'Failed'"
+			class="flex items-center justify-between gap-2 border-b border-outline-red-3 bg-surface-red-2 px-3 py-1.5 text-xs text-ink-red-7"
+		>
+			<div class="min-w-0 truncate">
+				<span class="font-semibold">{{ __("Generation Failed") }}:</span>
+				{{ builder.generation_error || __("Check Error Log for details.") }}
+			</div>
+			<Button :label="__('Retry')" size="sm" theme="red" variant="subtle" @click="generate_boms(false)" />
 		</div>
 
 		<!-- 3-Panel Body -->
@@ -886,8 +989,11 @@ onBeforeUnmount(() => {
 					</div>
 					<TextInput v-model="palette_search" type="text" :placeholder="__('Search...')" />
 					<div class="flex items-center justify-between gap-2">
-						<span class="text-[10px] text-ink-gray-5">{{ __("Drag onto any node, or click to add") }}</span>
+						<span class="text-[10px] text-ink-gray-5">
+							{{ is_locked ? __("Design locked — create a revision to edit") : __("Drag onto any node, or click to add") }}
+						</span>
 						<Button
+							v-if="!is_locked"
 							:label="palette_category === 'operation' ? __('+ New Operation') : __('+ New Item')"
 							size="sm"
 							@click="open_quick_create(palette_category === 'operation' ? 'Operation' : 'Item')"
@@ -908,7 +1014,8 @@ onBeforeUnmount(() => {
 						:key="entry.key"
 						size="lg"
 						:selected="selected_palette_key === entry.key"
-						class="cursor-grab select-none border border-outline-gray-2 hover:bg-surface-gray-1"
+						class="select-none border border-outline-gray-2 hover:bg-surface-gray-1"
+						:class="is_locked ? 'cursor-default opacity-75' : 'cursor-grab'"
 						@pointerdown="start_pointer_drag(entry.payload, $event)"
 						@click="select_catalog_item(entry.key, entry.payload)"
 					>
@@ -1006,32 +1113,34 @@ onBeforeUnmount(() => {
 						</div>
 						<div v-else class="space-y-3 text-xs">
 							<div class="flex flex-wrap gap-1 border-b border-outline-gray-1 pb-2">
-								<Button
-									v-if="!is_selected_leaf"
-									:label="__('+ Sub-BOM')"
-									size="sm"
-									@click="add_child(selected_node, 'Sub-BOM')"
-								/>
-								<Button
-									v-if="!is_selected_leaf && selected_node.node_type !== 'Operation'"
-									:label="__('+ Operation')"
-									size="sm"
-									@click="add_child(selected_node, 'Operation')"
-								/>
-								<Button
-									v-if="!is_selected_leaf"
-									:label="__('+ Material')"
-									size="sm"
-									@click="add_child(selected_node, 'Raw Material')"
-								/>
-								<template v-if="!is_selected_leaf">
+								<template v-if="!is_locked">
 									<Button
-										v-for="secType in SECONDARY_TYPES"
-										:key="secType"
-										:label="__(`+ ${secType === 'Additional Finished Good' ? 'Add. FG' : secType}`)"
+										v-if="!is_selected_leaf"
+										:label="__('+ Sub-BOM')"
 										size="sm"
-										@click="add_child(selected_node, secType)"
+										@click="add_child(selected_node, 'Sub-BOM')"
 									/>
+									<Button
+										v-if="!is_selected_leaf && selected_node.node_type !== 'Operation'"
+										:label="__('+ Operation')"
+										size="sm"
+										@click="add_child(selected_node, 'Operation')"
+									/>
+									<Button
+										v-if="!is_selected_leaf"
+										:label="__('+ Material')"
+										size="sm"
+										@click="add_child(selected_node, 'Raw Material')"
+									/>
+									<template v-if="!is_selected_leaf">
+										<Button
+											v-for="secType in SECONDARY_TYPES"
+											:key="secType"
+											:label="__(`+ ${secType === 'Additional Finished Good' ? 'Add. FG' : secType}`)"
+											size="sm"
+											@click="add_child(selected_node, secType)"
+										/>
+									</template>
 								</template>
 								<Button
 									:label="selected_node.is_expanded_details ? __('Hide Stock') : __('Show Stock')"
@@ -1039,7 +1148,7 @@ onBeforeUnmount(() => {
 									@click="toggle_details(selected_node)"
 								/>
 								<Button
-									v-if="selected_node.node_type !== 'Finished Good'"
+									v-if="!is_locked && selected_node.node_type !== 'Finished Good'"
 									:label="__('Delete')"
 									size="sm"
 									theme="red"
@@ -1087,6 +1196,7 @@ onBeforeUnmount(() => {
 								type="text"
 								:label="__('Node Name')"
 								v-model="selected_node.node_label"
+								:disabled="is_locked"
 								@update:modelValue="dirty = true"
 							/>
 
@@ -1096,6 +1206,7 @@ onBeforeUnmount(() => {
 								:label="__('Parent Node')"
 								v-model="selected_node.parent_node"
 								:options="valid_parent_options"
+								:disabled="is_locked"
 								@update:modelValue="dirty = true"
 							/>
 
@@ -1107,10 +1218,12 @@ onBeforeUnmount(() => {
 											doctype="Operation"
 											:label="__('Operation')"
 											:required="true"
+											:disabled="is_locked"
 											@update:modelValue="on_operation_change(selected_node)"
 										/>
 									</div>
 									<Button
+										v-if="!is_locked"
 										:label="__('+ New')"
 										size="sm"
 										@click="open_quick_create('Operation', (doc) => { selected_node.operation = doc.name; if (doc.workstation) selected_node.workstation = doc.workstation; on_operation_change(selected_node); })"
@@ -1121,12 +1234,14 @@ onBeforeUnmount(() => {
 										type="number"
 										:label="__('Sequence ID')"
 										v-model="selected_node.sequence_id"
+										:disabled="is_locked"
 										@update:modelValue="dirty = true"
 									/>
 									<FormControl
 										type="number"
 										:label="__('Time (mins)')"
 										v-model="selected_node.time_in_mins"
+										:disabled="is_locked"
 										@update:modelValue="() => { recalc_op_cost(selected_node); dirty = true; }"
 									/>
 								</div>
@@ -1134,12 +1249,14 @@ onBeforeUnmount(() => {
 									v-model="selected_node.workstation_type"
 									doctype="Workstation Type"
 									:label="__('Workstation Type')"
+									:disabled="is_locked"
 									@update:modelValue="on_workstation_type_change(selected_node)"
 								/>
 								<LinkField
 									v-model="selected_node.workstation"
 									doctype="Workstation"
 									:label="__('Workstation')"
+									:disabled="is_locked"
 									:filters="selected_node.workstation_type ? { workstation_type: selected_node.workstation_type } : null"
 									@update:modelValue="on_workstation_change(selected_node)"
 								/>
@@ -1148,12 +1265,14 @@ onBeforeUnmount(() => {
 										type="number"
 										:label="`${__('Hour Rate')} (${builder?.currency || 'Currency'})`"
 										v-model="selected_node.hour_rate"
+										:disabled="is_locked"
 										@update:modelValue="() => { recalc_op_cost(selected_node); dirty = true; }"
 									/>
 									<FormControl
 										type="number"
 										:label="`${__('Op. Cost')} (${builder?.currency || 'Currency'})`"
 										v-model="selected_node.operating_cost"
+										:disabled="is_locked"
 										@update:modelValue="dirty = true"
 									/>
 								</div>
@@ -1167,10 +1286,12 @@ onBeforeUnmount(() => {
 											doctype="Item"
 											:label="__('Item')"
 											:required="true"
+											:disabled="is_locked"
 											@update:modelValue="on_item_change(selected_node)"
 										/>
 									</div>
 									<Button
+										v-if="!is_locked"
 										:label="__('+ New')"
 										size="sm"
 										@click="open_quick_create('Item', (doc) => { selected_node.item_code = doc.name; on_item_change(selected_node); })"
@@ -1181,6 +1302,7 @@ onBeforeUnmount(() => {
 										type="number"
 										:label="__('Quantity') + ' *'"
 										v-model="selected_node.qty"
+										:disabled="is_locked"
 										@update:modelValue="dirty = true"
 									/>
 									<LinkField
@@ -1188,6 +1310,7 @@ onBeforeUnmount(() => {
 										doctype="UOM"
 										:label="__('UOM')"
 										:required="true"
+										:disabled="is_locked"
 										@update:modelValue="() => { dirty = true; refresh_node_rate_and_stock(selected_node); }"
 									/>
 								</div>
@@ -1195,6 +1318,7 @@ onBeforeUnmount(() => {
 									v-model="selected_node.warehouse"
 									doctype="Warehouse"
 									:label="__('Warehouse')"
+									:disabled="is_locked"
 									@update:modelValue="() => { dirty = true; refresh_node_rate_and_stock(selected_node); }"
 								/>
 								<template v-if="is_secondary_type(selected_node.node_type)">
@@ -1203,6 +1327,7 @@ onBeforeUnmount(() => {
 										<Select
 											:modelValue="selected_node.valuation_type || 'Valuation Rate'"
 											:options="VALUATION_TYPE_OPTIONS"
+											:disabled="is_locked"
 											@update:modelValue="(v) => { selected_node.valuation_type = v; if (v !== 'Manual') selected_node.rate = 0; dirty = true; refresh_node_rate_and_stock(selected_node); }"
 										/>
 									</div>
@@ -1212,6 +1337,7 @@ onBeforeUnmount(() => {
 											type="number"
 											:label="__('Cost Allocation %')"
 											v-model="selected_node.cost_allocation_per"
+											:disabled="is_locked"
 											@update:modelValue="dirty = true"
 										/>
 										<FormControl
@@ -1219,6 +1345,7 @@ onBeforeUnmount(() => {
 											type="number"
 											:label="`${__('Cost')} (${builder?.currency || 'Currency'})`"
 											v-model="selected_node.rate"
+											:disabled="is_locked"
 											@update:modelValue="(v) => { selected_node.rate = Number(v) || 0; selected_node.unit_price = selected_node.rate; selected_node.rate_basis = 'Manual'; dirty = true; }"
 										/>
 										<div v-else class="space-y-1">
@@ -1231,6 +1358,7 @@ onBeforeUnmount(() => {
 											type="number"
 											:label="__('Process Loss %')"
 											v-model="selected_node.process_loss_per"
+											:disabled="is_locked"
 											@update:modelValue="dirty = true"
 										/>
 									</div>
@@ -1243,6 +1371,7 @@ onBeforeUnmount(() => {
 										type="number"
 										:label="`${__('Unit Price')} (${builder?.currency || 'Currency'})`"
 										:modelValue="selected_node.rate > 0 ? selected_node.rate : (selected_node.unit_price || 0)"
+										:disabled="is_locked"
 										@update:modelValue="(v) => { selected_node.rate = Number(v) || 0; dirty = true; }"
 									/>
 									<div v-if="selected_node.rate_basis" class="mt-1 text-[10px] text-ink-gray-5">
@@ -1301,6 +1430,7 @@ onBeforeUnmount(() => {
 								<Select
 									:modelValue="builder.rm_cost_as_per || 'Valuation Rate'"
 									:options="RM_COST_OPTIONS"
+									:disabled="is_locked"
 									@update:modelValue="(v) => { builder.rm_cost_as_per = v; on_rm_cost_change(); }"
 								/>
 							</div>
@@ -1310,6 +1440,7 @@ onBeforeUnmount(() => {
 									doctype="Price List"
 									:label="__('Buying Price List')"
 									:filters="{ buying: 1 }"
+									:disabled="is_locked"
 									@update:modelValue="on_price_list_change"
 								/>
 								<div class="grid grid-cols-2 gap-2">
@@ -1323,6 +1454,7 @@ onBeforeUnmount(() => {
 										type="number"
 										:label="__('PL Exchange Rate')"
 										v-model="builder.plc_conversion_rate"
+										:disabled="is_locked"
 										@update:modelValue="dirty = true"
 									/>
 								</div>
@@ -1332,38 +1464,101 @@ onBeforeUnmount(() => {
 									v-model="builder.currency"
 									doctype="Currency"
 									:label="__('Currency')"
+									:disabled="is_locked"
 									@update:modelValue="on_currency_change"
 								/>
 								<FormControl
 									type="number"
 									:label="__('Conversion Rate')"
 									v-model="builder.conversion_rate"
+									:disabled="is_locked"
 									@update:modelValue="dirty = true"
 								/>
 							</div>
 							<Checkbox
 								v-model="builder.set_rate_of_sub_assembly_item_based_on_bom"
 								:label="__('Set rate of sub-assembly item based on BOM')"
+								:disabled="is_locked"
 								@update:modelValue="dirty = true"
 							/>
 							<LinkField
 								v-model="builder.warehouse"
 								doctype="Warehouse"
 								:label="__('Default Warehouse')"
+								:disabled="is_locked"
 								@update:modelValue="dirty = true"
 							/>
 							<FormControl
 								type="number"
 								:label="__('Production Quantity')"
 								v-model="builder.quantity"
+								:disabled="is_locked"
 								@update:modelValue="dirty = true"
 							/>
 							<Button
+								v-if="!is_locked"
 								:label="__('Apply & Recalculate Costs')"
 								variant="solid"
 								class="w-full"
 								@click="save_design"
 							/>
+						</div>
+					</template>
+
+					<template v-else-if="drawer_tab === 'changes'">
+						<div v-if="!builder" class="text-xs text-ink-gray-5">
+							{{ __("Load a BOM Builder design to inspect revisions and approvals.") }}
+						</div>
+						<div v-else class="space-y-3 text-xs">
+							<div class="space-y-1.5 rounded-lg border border-outline-gray-2 p-2.5">
+								<div class="flex items-center justify-between">
+									<span class="text-ink-gray-5">{{ __("Revision") }}</span>
+									<Badge theme="gray" size="sm" :label="`Rev ${builder.version || 1}`" />
+								</div>
+								<div v-if="builder.previous_revision" class="flex items-center justify-between">
+									<span class="text-ink-gray-5">{{ __("Previous Revision") }}</span>
+									<Button
+										:label="builder.previous_revision"
+										variant="ghost"
+										size="sm"
+										@click="on_select_builder(builder.previous_revision)"
+									/>
+								</div>
+								<div v-if="builder.approved_by" class="flex items-center justify-between">
+									<span class="text-ink-gray-5">{{ __("Approved By") }}</span>
+									<span class="font-medium text-ink-gray-8">{{ builder.approved_by }}</span>
+								</div>
+								<div v-if="builder.approved_on" class="flex items-center justify-between">
+									<span class="text-ink-gray-5">{{ __("Approved On") }}</span>
+									<span class="text-ink-gray-7">{{ builder.approved_on }}</span>
+								</div>
+							</div>
+
+							<div v-if="builder.status === 'Generated'" class="pt-1">
+								<Button
+									:label="__('Create New Revision (Rev ' + ((builder.version || 1) + 1) + ')')"
+									variant="solid"
+									icon-left="lucide-git-branch"
+									class="w-full"
+									@click="create_revision"
+								/>
+							</div>
+
+							<div class="space-y-1.5">
+								<FormLabel :label="__('What Changed From Previous Revision')" />
+								<div v-if="!revision_changes.length" class="text-ink-gray-5">
+									{{ builder.previous_revision ? __("No differences detected yet.") : __("Initial revision (Rev 1).") }}
+								</div>
+								<ul v-else class="space-y-1">
+									<li
+										v-for="(line, idx) in revision_changes"
+										:key="idx"
+										class="rounded border border-outline-gray-2 bg-surface-gray-1 px-2 py-1.5 font-mono text-[11px] text-ink-gray-8"
+									>
+										{{ line }}
+									</li>
+								</ul>
+							</div>
 						</div>
 					</template>
 				</div>

@@ -22,8 +22,13 @@
   "section_break_status",
   "status",
   "version",
+  "previous_revision",
+  "approved_by",
+  "approved_on",
   "allow_shortage_override",
   "generated_bom",
+  "change_log",
+  "generation_error",
   "notes",
   "section_break_nodes",
   "nodes"
@@ -136,13 +141,37 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Status",
-   "options": "Draft\nValidated\nApproved\nGenerated\nArchived"
+   "options": "Draft\nValidated\nApproved\nGenerating\nGenerated\nFailed\nArchived"
   },
   {
    "default": "1",
    "fieldname": "version",
    "fieldtype": "Int",
-   "label": "Version"
+   "label": "Version",
+   "read_only": 1
+  },
+  {
+   "fieldname": "previous_revision",
+   "fieldtype": "Link",
+   "label": "Previous Revision",
+   "no_copy": 1,
+   "options": "BOM Builder",
+   "read_only": 1
+  },
+  {
+   "fieldname": "approved_by",
+   "fieldtype": "Link",
+   "label": "Approved By",
+   "no_copy": 1,
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "approved_on",
+   "fieldtype": "Datetime",
+   "label": "Approved On",
+   "no_copy": 1,
+   "read_only": 1
   },
   {
    "default": "0",
@@ -155,6 +184,20 @@
    "fieldtype": "Link",
    "label": "Top-Level Generated BOM",
    "options": "BOM",
+   "read_only": 1
+  },
+  {
+   "fieldname": "change_log",
+   "fieldtype": "Small Text",
+   "label": "Revision Changes",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "generation_error",
+   "fieldtype": "Small Text",
+   "label": "Generation Error",
+   "no_copy": 1,
    "read_only": 1
   },
   {
@@ -176,7 +219,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-07 17:46:00.000000",
+ "modified": "2026-12-08 12:05:00.000000",
  "modified_by": "Administrator",
  "module": "Ob Enhancement",
  "name": "BOM Builder",
