@@ -36,7 +36,21 @@
   "pos_x",
   "pos_y",
   "is_collapsed",
-  "is_expanded_details"
+  "is_expanded_details",
+  "section_break_bom_flags",
+  "routing",
+  "is_phantom_bom",
+  "allow_alternative_item",
+  "sourced_by_supplier",
+  "do_not_explode",
+  "transfer_material_against",
+  "backflush_based_on",
+  "fg_based_operating_cost",
+  "operating_cost_per_bom_quantity",
+  "inspection_required",
+  "quality_inspection_template",
+  "project",
+  "show_in_website"
  ],
  "fields": [
   {
@@ -231,12 +245,97 @@
    "fieldname": "is_expanded_details",
    "fieldtype": "Check",
    "label": "Expand Details"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "section_break_bom_flags",
+   "fieldtype": "Section Break",
+   "label": "BOM & Item Options"
+  },
+  {
+   "fieldname": "routing",
+   "fieldtype": "Link",
+   "label": "Routing",
+   "options": "Routing"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_phantom_bom",
+   "fieldtype": "Check",
+   "label": "Is Phantom BOM"
+  },
+  {
+   "default": "0",
+   "fieldname": "allow_alternative_item",
+   "fieldtype": "Check",
+   "label": "Allow Alternative Item"
+  },
+  {
+   "default": "0",
+   "fieldname": "sourced_by_supplier",
+   "fieldtype": "Check",
+   "label": "Sourced by Supplier"
+  },
+  {
+   "default": "0",
+   "fieldname": "do_not_explode",
+   "fieldtype": "Check",
+   "label": "Do Not Explode"
+  },
+  {
+   "default": "Work Order",
+   "fieldname": "transfer_material_against",
+   "fieldtype": "Select",
+   "label": "Transfer Material Against",
+   "options": "\nWork Order\nJob Card"
+  },
+  {
+   "fieldname": "backflush_based_on",
+   "fieldtype": "Select",
+   "label": "Backflush Based On",
+   "options": "\nBOM\nMaterial Transferred for Manufacture"
+  },
+  {
+   "default": "0",
+   "fieldname": "fg_based_operating_cost",
+   "fieldtype": "Check",
+   "label": "FG Based Operating Cost"
+  },
+  {
+   "default": "0",
+   "fieldname": "operating_cost_per_bom_quantity",
+   "fieldtype": "Float",
+   "label": "Operating Cost Per BOM Quantity"
+  },
+  {
+   "default": "0",
+   "fieldname": "inspection_required",
+   "fieldtype": "Check",
+   "label": "Quality Inspection Required"
+  },
+  {
+   "fieldname": "quality_inspection_template",
+   "fieldtype": "Link",
+   "label": "Quality Inspection Template",
+   "options": "Quality Inspection Template"
+  },
+  {
+   "fieldname": "project",
+   "fieldtype": "Link",
+   "label": "Project",
+   "options": "Project"
+  },
+  {
+   "default": "0",
+   "fieldname": "show_in_website",
+   "fieldtype": "Check",
+   "label": "Show in Website"
   }
  ],
  "index_web_pages_for_search": 0,
  "istable": 1,
  "links": [],
- "modified": "2026-12-08 11:30:00.000000",
+ "modified": "2026-12-08 13:20:00.000000",
  "modified_by": "Administrator",
  "module": "Ob Enhancement",
  "name": "BOM Node",

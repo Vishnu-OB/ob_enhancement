@@ -19,6 +19,19 @@
   "rm_cost_as_per",
   "conversion_rate",
   "set_rate_of_sub_assembly_item_based_on_bom",
+  "section_break_bom_settings",
+  "routing",
+  "project",
+  "is_phantom_bom",
+  "allow_alternative_item",
+  "transfer_material_against",
+  "backflush_based_on",
+  "column_break_bom_settings",
+  "fg_based_operating_cost",
+  "operating_cost_per_bom_quantity",
+  "inspection_required",
+  "quality_inspection_template",
+  "show_in_website",
   "section_break_status",
   "status",
   "version",
@@ -131,6 +144,85 @@
    "label": "Set Rate of Sub-Assembly Item Based on BOM"
   },
   {
+   "collapsible": 1,
+   "fieldname": "section_break_bom_settings",
+   "fieldtype": "Section Break",
+   "label": "ERPNext BOM Settings"
+  },
+  {
+   "fieldname": "routing",
+   "fieldtype": "Link",
+   "label": "Routing",
+   "options": "Routing"
+  },
+  {
+   "fieldname": "project",
+   "fieldtype": "Link",
+   "label": "Project",
+   "options": "Project"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_phantom_bom",
+   "fieldtype": "Check",
+   "label": "Is Phantom BOM"
+  },
+  {
+   "default": "0",
+   "fieldname": "allow_alternative_item",
+   "fieldtype": "Check",
+   "label": "Allow Alternative Item"
+  },
+  {
+   "default": "Work Order",
+   "fieldname": "transfer_material_against",
+   "fieldtype": "Select",
+   "label": "Transfer Material Against",
+   "options": "\nWork Order\nJob Card"
+  },
+  {
+   "fieldname": "backflush_based_on",
+   "fieldtype": "Select",
+   "label": "Backflush Based On",
+   "options": "\nBOM\nMaterial Transferred for Manufacture"
+  },
+  {
+   "fieldname": "column_break_bom_settings",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "fg_based_operating_cost",
+   "fieldtype": "Check",
+   "label": "FG Based Operating Cost"
+  },
+  {
+   "default": "0",
+   "depends_on": "fg_based_operating_cost",
+   "fieldname": "operating_cost_per_bom_quantity",
+   "fieldtype": "Float",
+   "label": "Operating Cost Per BOM Quantity"
+  },
+  {
+   "default": "0",
+   "fieldname": "inspection_required",
+   "fieldtype": "Check",
+   "label": "Quality Inspection Required"
+  },
+  {
+   "depends_on": "inspection_required",
+   "fieldname": "quality_inspection_template",
+   "fieldtype": "Link",
+   "label": "Quality Inspection Template",
+   "options": "Quality Inspection Template"
+  },
+  {
+   "default": "0",
+   "fieldname": "show_in_website",
+   "fieldtype": "Check",
+   "label": "Show in Website"
+  },
+  {
    "fieldname": "section_break_status",
    "fieldtype": "Section Break",
    "label": "Workflow & Status"
@@ -219,7 +311,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-08 12:05:00.000000",
+ "modified": "2026-12-08 13:20:00.000000",
  "modified_by": "Administrator",
  "module": "Ob Enhancement",
  "name": "BOM Builder",

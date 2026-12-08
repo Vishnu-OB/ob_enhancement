@@ -100,6 +100,17 @@ const RM_COST_OPTIONS = [
 	{ value: "Price List", label: __("Price List") },
 ];
 
+const TRANSFER_AGAINST_OPTIONS = [
+	{ value: "Work Order", label: __("Work Order") },
+	{ value: "Job Card", label: __("Job Card") },
+];
+
+const BACKFLUSH_OPTIONS = [
+	{ value: "", label: __("Default") },
+	{ value: "BOM", label: __("BOM") },
+	{ value: "Material Transferred for Manufacture", label: __("Material Transferred for Manufacture") },
+];
+
 const VALUATION_TYPE_OPTIONS = [
 	{ value: "Valuation Rate", label: __("Valuation Rate") },
 	{ value: "% of Component Cost", label: __("% of Component Cost") },
@@ -670,6 +681,17 @@ async function save_design() {
 		price_list_currency: b.price_list_currency || "",
 		plc_conversion_rate: Number(b.plc_conversion_rate) || 1,
 		set_rate_of_sub_assembly_item_based_on_bom: b.set_rate_of_sub_assembly_item_based_on_bom ? 1 : 0,
+		routing: b.routing || "",
+		project: b.project || "",
+		is_phantom_bom: b.is_phantom_bom ? 1 : 0,
+		allow_alternative_item: b.allow_alternative_item ? 1 : 0,
+		transfer_material_against: b.transfer_material_against || "Work Order",
+		backflush_based_on: b.backflush_based_on || "",
+		fg_based_operating_cost: b.fg_based_operating_cost ? 1 : 0,
+		operating_cost_per_bom_quantity: Number(b.operating_cost_per_bom_quantity) || 0,
+		inspection_required: b.inspection_required ? 1 : 0,
+		quality_inspection_template: b.quality_inspection_template || "",
+		show_in_website: b.show_in_website ? 1 : 0,
 	};
 	const res = await frappe.xcall(`${API}.save_builder_nodes`, {
 		builder_name: builder_name.value,
@@ -784,6 +806,83 @@ async function on_generation_event(evt) {
 	}
 }
 
+async function import_routing_operations(container_node) {
+	if (!container_node || is_locked.value) return;
+	const routing = container_node.node_type === "Finished Good" ? builder.value?.routing : container_node.routing;
+	if (!routing) {
+		frappe.msgprint(__("Select a Routing first."));
+		return;
+	}
+	const ops = await frappe.xcall(`${API}.get_routing_operations`, { routing });
+	if (!ops?.length) {
+		frappe.msgprint(__("No operations found in Routing {0}.", [routing]));
+		return;
+	}
+	expanded.add(container_node.node_id);
+	ops_expanded.add(container_node.node_id);
+	container_node.is_collapsed = 0;
+	for (const op of ops) {
+		add_child(container_node, "Operation", {
+			node_label: op.operation,
+			operation: op.operation,
+			sequence_id: op.sequence_id || 0,
+			workstation_type: op.workstation_type || "",
+			workstation: op.workstation || "",
+			hour_rate: Number(op.hour_rate || 0),
+			time_in_mins: Number(op.time_in_mins || 0),
+			operating_cost: Number(op.operating_cost || 0),
+		});
+		const created = nodes.value[nodes.value.length - 1];
+		if (created) {
+			created.time_in_mins = Number(op.time_in_mins || 0);
+			created.operating_cost = Number(op.operating_cost || 0);
+		}
+	}
+	selected_id.value = container_node.node_id;
+	dirty.value = true;
+	frappe.show_alert({ message: __("Imported {0} operation(s) from {1}", [ops.length, routing]), indicator: "green" });
+}
+
+function open_import_bom_dialog() {
+	if (!builder_name.value || is_locked.value) return;
+	const d = new frappe.ui.Dialog({
+		title: __("Import Existing BOM"),
+		fields: [
+			{
+				fieldtype: "Link",
+				fieldname: "bom_no",
+				label: __("Source BOM"),
+				options: "BOM",
+				reqd: 1,
+				get_query: () => ({ filters: { docstatus: ["<", 2] } }),
+			},
+		],
+		primary_action_label: __("Import"),
+		primary_action: async (vals) => {
+			const res = await frappe.xcall(`${API}.import_from_bom`, {
+				builder_name: builder_name.value,
+				bom_no: vals.bom_no,
+			});
+			if (res?.builder) {
+				d.hide();
+				builder.value = res.builder;
+				nodes.value = res.nodes || [];
+				consolidated.value = res.consolidated_materials || [];
+				dirty.value = false;
+				expanded.clear();
+				ops_expanded.clear();
+				for (const n of nodes.value) {
+					if (n.node_type !== "Operation" && !n.is_collapsed) expanded.add(n.node_id);
+				}
+				selected_id.value = root_node.value?.node_id || null;
+				frappe.show_alert({ message: __("Imported BOM {0}", [vals.bom_no]), indicator: "green" });
+				await load_builders();
+			}
+		},
+	});
+	d.show();
+}
+
 function open_new_dialog() {
 	const d = new frappe.ui.Dialog({
 		title: __("New BOM Design"),
@@ -793,13 +892,24 @@ function open_new_dialog() {
 			{ fieldtype: "Link", fieldname: "company", label: __("Company"), options: "Company", reqd: 1, default: frappe.defaults.get_user_default("Company") },
 			{ fieldtype: "Float", fieldname: "quantity", label: __("Production Quantity"), reqd: 1, default: 1 },
 			{ fieldtype: "Link", fieldname: "warehouse", label: __("Default Warehouse"), options: "Warehouse" },
+			{
+				fieldtype: "Link",
+				fieldname: "source_bom",
+				label: __("Import From Existing BOM (Optional)"),
+				options: "BOM",
+				get_query: () => ({ filters: { docstatus: ["<", 2] } }),
+			},
 		],
 		primary_action_label: __("Create"),
 		primary_action: async (vals) => {
+			const { source_bom, ...doc_vals } = vals;
 			const doc = await frappe.xcall("frappe.client.insert", {
-				doc: { doctype: "BOM Builder", ...vals },
+				doc: { doctype: "BOM Builder", ...doc_vals },
 			});
 			if (doc?.name) {
+				if (source_bom) {
+					await frappe.xcall(`${API}.import_from_bom`, { builder_name: doc.name, bom_no: source_bom });
+				}
 				d.hide();
 				await load_builders();
 				await load_builder(doc.name);
@@ -865,6 +975,7 @@ const ACTION_ITEMS = computed(() => {
 		{ label: __("Refresh"), icon: "lucide-refresh-cw", onClick: () => load_builder(builder_name.value) },
 	];
 	if (!is_locked.value) {
+		items.push({ label: __("Import from BOM"), icon: "lucide-download", onClick: () => open_import_bom_dialog() });
 		items.push({ label: __("Validate"), icon: "lucide-check-circle", onClick: () => validate_design() });
 		items.push({ label: __("Approve"), icon: "lucide-shield-check", onClick: () => approve_design() });
 	}
@@ -1378,6 +1489,90 @@ onBeforeUnmount(() => {
 										{{ __("Source") }}: {{ selected_node.rate_basis }}
 									</div>
 								</div>
+
+								<!-- Item Line Options (Raw Material / Sub-BOM) -->
+								<div v-if="selected_node.node_type === 'Raw Material' || selected_node.node_type === 'Sub-BOM'" class="space-y-1.5 border-t border-outline-gray-1 pt-2">
+									<Checkbox
+										v-model="selected_node.allow_alternative_item"
+										:label="__('Allow Alternative Item')"
+										:disabled="is_locked"
+										@update:modelValue="dirty = true"
+									/>
+									<Checkbox
+										v-model="selected_node.sourced_by_supplier"
+										:label="__('Sourced by Supplier')"
+										:disabled="is_locked"
+										@update:modelValue="dirty = true"
+									/>
+									<Checkbox
+										v-if="selected_node.node_type === 'Sub-BOM'"
+										v-model="selected_node.do_not_explode"
+										:label="__('Do Not Explode')"
+										:disabled="is_locked"
+										@update:modelValue="dirty = true"
+									/>
+								</div>
+
+								<!-- Routing & Per-Sub-BOM Settings -->
+								<div v-if="selected_node.node_type === 'Finished Good' || selected_node.node_type === 'Sub-BOM'" class="space-y-2 border-t border-outline-gray-1 pt-2">
+									<div class="flex items-end gap-1.5">
+										<div class="min-w-0 flex-1">
+											<LinkField
+												v-if="selected_node.node_type === 'Finished Good'"
+												v-model="builder.routing"
+												doctype="Routing"
+												:label="__('Routing Template')"
+												:disabled="is_locked"
+												@update:modelValue="dirty = true"
+											/>
+											<LinkField
+												v-else
+												v-model="selected_node.routing"
+												doctype="Routing"
+												:label="__('Routing Template')"
+												:disabled="is_locked"
+												@update:modelValue="dirty = true"
+											/>
+										</div>
+										<Button
+											v-if="!is_locked"
+											:label="__('Import Ops')"
+											size="sm"
+											@click="import_routing_operations(selected_node)"
+										/>
+									</div>
+									<template v-if="selected_node.node_type === 'Sub-BOM'">
+										<Checkbox
+											v-model="selected_node.is_phantom_bom"
+											:label="__('Is Phantom BOM')"
+											:disabled="is_locked"
+											@update:modelValue="dirty = true"
+										/>
+										<div class="space-y-1">
+											<FormLabel :label="__('Transfer Material Against')" />
+											<Select
+												:modelValue="selected_node.transfer_material_against || 'Work Order'"
+												:options="TRANSFER_AGAINST_OPTIONS"
+												:disabled="is_locked"
+												@update:modelValue="(v) => { selected_node.transfer_material_against = v; dirty = true; }"
+											/>
+										</div>
+										<Checkbox
+											v-model="selected_node.inspection_required"
+											:label="__('Quality Inspection Required')"
+											:disabled="is_locked"
+											@update:modelValue="dirty = true"
+										/>
+										<LinkField
+											v-if="selected_node.inspection_required"
+											v-model="selected_node.quality_inspection_template"
+											doctype="Quality Inspection Template"
+											:label="__('QI Template')"
+											:disabled="is_locked"
+											@update:modelValue="dirty = true"
+										/>
+									</template>
+								</div>
 							</template>
 
 							<div v-if="selected_node.generated_bom" class="border-t border-outline-gray-1 pt-2">
@@ -1495,6 +1690,100 @@ onBeforeUnmount(() => {
 								:disabled="is_locked"
 								@update:modelValue="dirty = true"
 							/>
+
+							<!-- Top-Level ERPNext BOM Settings -->
+							<div class="space-y-2 border-t border-outline-gray-1 pt-2">
+								<FormLabel :label="__('ERPNext BOM Settings')" />
+								<div class="flex items-end gap-1.5">
+									<div class="min-w-0 flex-1">
+										<LinkField
+											v-model="builder.routing"
+											doctype="Routing"
+											:label="__('Routing')"
+											:disabled="is_locked"
+											@update:modelValue="dirty = true"
+										/>
+									</div>
+									<Button
+										v-if="!is_locked && root_node"
+										:label="__('Import Ops')"
+										size="sm"
+										@click="import_routing_operations(root_node)"
+									/>
+								</div>
+								<LinkField
+									v-model="builder.project"
+									doctype="Project"
+									:label="__('Project')"
+									:disabled="is_locked"
+									@update:modelValue="dirty = true"
+								/>
+								<div class="space-y-1">
+									<FormLabel :label="__('Transfer Material Against')" />
+									<Select
+										:modelValue="builder.transfer_material_against || 'Work Order'"
+										:options="TRANSFER_AGAINST_OPTIONS"
+										:disabled="is_locked"
+										@update:modelValue="(v) => { builder.transfer_material_against = v; dirty = true; }"
+									/>
+								</div>
+								<div class="space-y-1">
+									<FormLabel :label="__('Backflush Based On')" />
+									<Select
+										:modelValue="builder.backflush_based_on || ''"
+										:options="BACKFLUSH_OPTIONS"
+										:disabled="is_locked"
+										@update:modelValue="(v) => { builder.backflush_based_on = v; dirty = true; }"
+									/>
+								</div>
+								<Checkbox
+									v-model="builder.is_phantom_bom"
+									:label="__('Is Phantom BOM')"
+									:disabled="is_locked"
+									@update:modelValue="dirty = true"
+								/>
+								<Checkbox
+									v-model="builder.allow_alternative_item"
+									:label="__('Allow Alternative Item')"
+									:disabled="is_locked"
+									@update:modelValue="dirty = true"
+								/>
+								<Checkbox
+									v-model="builder.fg_based_operating_cost"
+									:label="__('FG Based Operating Cost')"
+									:disabled="is_locked"
+									@update:modelValue="dirty = true"
+								/>
+								<FormControl
+									v-if="builder.fg_based_operating_cost"
+									type="number"
+									:label="__('Operating Cost Per BOM Qty')"
+									v-model="builder.operating_cost_per_bom_quantity"
+									:disabled="is_locked"
+									@update:modelValue="dirty = true"
+								/>
+								<Checkbox
+									v-model="builder.inspection_required"
+									:label="__('Quality Inspection Required')"
+									:disabled="is_locked"
+									@update:modelValue="dirty = true"
+								/>
+								<LinkField
+									v-if="builder.inspection_required"
+									v-model="builder.quality_inspection_template"
+									doctype="Quality Inspection Template"
+									:label="__('Quality Inspection Template')"
+									:disabled="is_locked"
+									@update:modelValue="dirty = true"
+								/>
+								<Checkbox
+									v-model="builder.show_in_website"
+									:label="__('Show in Website')"
+									:disabled="is_locked"
+									@update:modelValue="dirty = true"
+								/>
+							</div>
+
 							<Button
 								v-if="!is_locked"
 								:label="__('Apply & Recalculate Costs')"

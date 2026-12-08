@@ -17,6 +17,19 @@ PARENT_CAPABLE_TYPES = {"Finished Good", "Sub-BOM", "Operation"}
 VALID_NODE_TYPES = {"Finished Good", "Sub-BOM", "Operation", "Raw Material"} | SECONDARY_TYPES
 LOCKED_STATUSES = {"Generating", "Generated", "Archived"}
 APPROVER_ROLES = {"System Manager", "Manufacturing Manager"}
+BOM_SETTING_FIELDS = (
+	"routing",
+	"project",
+	"is_phantom_bom",
+	"allow_alternative_item",
+	"transfer_material_against",
+	"backflush_based_on",
+	"fg_based_operating_cost",
+	"operating_cost_per_bom_quantity",
+	"inspection_required",
+	"quality_inspection_template",
+	"show_in_website",
+)
 COST_CONFIG_FIELDS = (
 	"company",
 	"currency",
@@ -482,6 +495,7 @@ def get_enriched_graph(builder_name):
 			"generation_error": builder.generation_error or "",
 			"allow_shortage_override": builder.allow_shortage_override,
 			"generated_bom": builder.generated_bom,
+			**{f: builder.get(f) for f in BOM_SETTING_FIELDS},
 		},
 		"nodes": enriched_nodes,
 		"consolidated_materials": consolidated_list,
@@ -507,6 +521,17 @@ def _compute_revision_diff(prev_name, curr_doc):
 		("rm_cost_as_per", "RM Cost Based On", cstr),
 		("buying_price_list", "Price List", cstr),
 		("set_rate_of_sub_assembly_item_based_on_bom", "Sub-Assembly BOM Rate", cint),
+		("routing", "Routing", cstr),
+		("project", "Project", cstr),
+		("is_phantom_bom", "Phantom BOM", cint),
+		("allow_alternative_item", "Allow Alternative Item", cint),
+		("transfer_material_against", "Transfer Material Against", cstr),
+		("backflush_based_on", "Backflush Based On", cstr),
+		("fg_based_operating_cost", "FG Based Op. Cost", cint),
+		("operating_cost_per_bom_quantity", "FG Op. Cost Qty", flt),
+		("inspection_required", "Inspection Required", cint),
+		("quality_inspection_template", "QI Template", cstr),
+		("show_in_website", "Show in Website", cint),
 	)
 	for field, label, cast in header_checks:
 		old_val, new_val = cast(prev_doc.get(field)), cast(curr_doc.get(field))
@@ -543,6 +568,19 @@ def _compute_revision_diff(prev_name, curr_doc):
 		("valuation_type", "Valuation Type", cstr),
 		("cost_allocation_per", "Cost Alloc %", flt),
 		("process_loss_per", "Process Loss %", flt),
+		("routing", "Routing", cstr),
+		("is_phantom_bom", "Phantom BOM", cint),
+		("allow_alternative_item", "Allow Alternative", cint),
+		("sourced_by_supplier", "Sourced by Supplier", cint),
+		("do_not_explode", "Do Not Explode", cint),
+		("transfer_material_against", "Transfer Against", cstr),
+		("backflush_based_on", "Backflush On", cstr),
+		("fg_based_operating_cost", "FG Op. Cost", cint),
+		("operating_cost_per_bom_quantity", "FG Op. Cost Qty", flt),
+		("inspection_required", "QI Required", cint),
+		("quality_inspection_template", "QI Template", cstr),
+		("project", "Project", cstr),
+		("show_in_website", "Website", cint),
 	)
 	for nid, curr in curr_map.items():
 		prev = prev_map.get(nid)
@@ -591,6 +629,7 @@ def save_builder_nodes(builder_name, nodes, builder_fields=None):
 			"set_rate_of_sub_assembly_item_based_on_bom",
 			"allow_shortage_override",
 			"notes",
+			*BOM_SETTING_FIELDS,
 		)
 		for k in allowed_builder_fields:
 			if k in fields_dict:
@@ -628,6 +667,19 @@ def save_builder_nodes(builder_name, nodes, builder_fields=None):
 				"pos_y": flt(n.get("pos_y")),
 				"is_collapsed": cint(n.get("is_collapsed")),
 				"is_expanded_details": cint(n.get("is_expanded_details")),
+				"routing": n.get("routing"),
+				"is_phantom_bom": cint(n.get("is_phantom_bom")),
+				"allow_alternative_item": cint(n.get("allow_alternative_item")),
+				"sourced_by_supplier": cint(n.get("sourced_by_supplier")),
+				"do_not_explode": cint(n.get("do_not_explode")),
+				"transfer_material_against": n.get("transfer_material_against") or "",
+				"backflush_based_on": n.get("backflush_based_on") or "",
+				"fg_based_operating_cost": cint(n.get("fg_based_operating_cost")),
+				"operating_cost_per_bom_quantity": flt(n.get("operating_cost_per_bom_quantity")),
+				"inspection_required": cint(n.get("inspection_required")),
+				"quality_inspection_template": n.get("quality_inspection_template"),
+				"project": n.get("project"),
+				"show_in_website": cint(n.get("show_in_website")),
 			},
 		)
 
@@ -710,6 +762,7 @@ def create_revision(builder_name):
 		"allow_shortage_override",
 		"generated_bom",
 		"notes",
+		*BOM_SETTING_FIELDS,
 	):
 		rev.set(field, source.get(field))
 	rev.version = cint(source.version or 1) + 1
@@ -746,6 +799,19 @@ def create_revision(builder_name):
 				"pos_y",
 				"is_collapsed",
 				"is_expanded_details",
+				"routing",
+				"is_phantom_bom",
+				"allow_alternative_item",
+				"sourced_by_supplier",
+				"do_not_explode",
+				"transfer_material_against",
+				"backflush_based_on",
+				"fg_based_operating_cost",
+				"operating_cost_per_bom_quantity",
+				"inspection_required",
+				"quality_inspection_template",
+				"project",
+				"show_in_website",
 			)
 		}
 		rev.append("nodes", row_dict)
@@ -874,6 +940,9 @@ def _build_bom_inputs(builder, bnode, children_map):
 			"bom_no": c.generated_bom if c.node_type == "Sub-BOM" else None,
 			"operation": op_name if assign_op_on_items else None,
 			"rate": flt(c.rate) if flt(c.rate) > 0 else None,
+			"allow_alternative_item": cint(c.allow_alternative_item),
+			"sourced_by_supplier": cint(c.sourced_by_supplier),
+			"do_not_explode": cint(c.do_not_explode) if c.node_type == "Sub-BOM" else 0,
 		}
 		for c, op_name in item_children
 	]
@@ -915,6 +984,9 @@ def _build_bom_inputs(builder, bnode, children_map):
 			}
 		)
 
+	src = builder if bnode.node_type == "Finished Good" else bnode
+	fg_op_cost = cint(src.fg_based_operating_cost)
+	qi_required = cint(src.inspection_required)
 	header_fields = {
 		"quantity": flt(bnode.qty) or 1,
 		"currency": builder.currency,
@@ -927,8 +999,176 @@ def _build_bom_inputs(builder, bnode, children_map):
 		"default_source_warehouse": builder.warehouse,
 		"default_target_warehouse": builder.warehouse,
 		"with_operations": 1 if op_rows else 0,
+		"routing": src.routing or None,
+		"project": src.project or builder.project or None,
+		"is_phantom_bom": cint(src.is_phantom_bom),
+		"allow_alternative_item": cint(src.allow_alternative_item),
+		"transfer_material_against": src.transfer_material_against or builder.transfer_material_against or "Work Order",
+		"backflush_based_on": src.backflush_based_on or builder.backflush_based_on or "",
+		"fg_based_operating_cost": fg_op_cost,
+		"operating_cost_per_bom_quantity": flt(src.operating_cost_per_bom_quantity) if fg_op_cost else 0,
+		"inspection_required": qi_required,
+		"quality_inspection_template": src.quality_inspection_template if qi_required else None,
+		"show_in_website": cint(src.show_in_website),
 	}
 	return header_fields, item_rows, op_rows, secondary_rows
+
+
+@frappe.whitelist()
+def get_routing_operations(routing):
+	"""Return ordered BOM Operation rows from an ERPNext Routing template."""
+	frappe.has_permission("Routing", "read", routing, throw=True)
+	if not routing or not frappe.db.exists("Routing", routing):
+		return []
+	return frappe.get_all(
+		"BOM Operation",
+		fields=[
+			"operation",
+			"sequence_id",
+			"workstation_type",
+			"workstation",
+			"time_in_mins",
+			"hour_rate",
+			"operating_cost",
+		],
+		filters={"parenttype": "Routing", "parent": routing},
+		order_by="sequence_id asc, idx asc",
+	)
+
+
+@frappe.whitelist()
+def import_from_bom(builder_name, bom_no):
+	"""Populate a BOM Builder's tree recursively from an existing ERPNext BOM."""
+	builder = frappe.get_doc("BOM Builder", builder_name)
+	frappe.has_permission("BOM Builder", "write", doc=builder, throw=True)
+	if builder.status in LOCKED_STATUSES:
+		frappe.throw(_("BOM Builder {0} is locked ({1}). Create a new revision first.").format(builder.name, builder.status))
+	bom = frappe.get_doc("BOM", bom_no)
+	frappe.has_permission("BOM", "read", doc=bom, throw=True)
+
+	builder.finished_good = bom.item
+	builder.quantity = flt(bom.quantity) or 1.0
+	builder.company = bom.company
+	builder.warehouse = bom.default_source_warehouse or bom.default_target_warehouse or builder.warehouse
+	builder.currency = bom.currency
+	builder.conversion_rate = flt(bom.conversion_rate) or 1.0
+	builder.rm_cost_as_per = bom.rm_cost_as_per or "Valuation Rate"
+	builder.buying_price_list = bom.buying_price_list
+	builder.price_list_currency = bom.price_list_currency
+	builder.plc_conversion_rate = flt(bom.plc_conversion_rate) or 1.0
+	builder.set_rate_of_sub_assembly_item_based_on_bom = cint(bom.set_rate_of_sub_assembly_item_based_on_bom)
+	builder.generated_bom = bom.name
+	for f in BOM_SETTING_FIELDS:
+		builder.set(f, bom.get(f))
+
+	builder.set("nodes", [])
+	seq = [0]
+
+	def next_id(prefix):
+		seq[0] += 1
+		return f"{prefix}_{seq[0]}"
+
+	def walk_bom(bom_doc, node_id, parent_id, node_type, item_row, visited):
+		qty = flt(item_row.qty) if item_row else flt(bom_doc.quantity) or 1.0
+		uom = (item_row.uom if item_row else None) or bom_doc.uom or frappe.get_cached_value("Item", bom_doc.item, "stock_uom")
+		container = {
+			"node_id": node_id,
+			"node_type": node_type,
+			"node_label": bom_doc.item_name or bom_doc.item,
+			"parent_node": parent_id,
+			"item_code": bom_doc.item,
+			"qty": qty,
+			"uom": uom,
+			"warehouse": (item_row.source_warehouse if item_row else None) or bom_doc.default_source_warehouse or "",
+			"generated_bom": bom_doc.name,
+			"allow_alternative_item": cint(item_row.allow_alternative_item) if item_row else cint(bom_doc.allow_alternative_item),
+			"sourced_by_supplier": cint(item_row.sourced_by_supplier) if item_row else 0,
+			"do_not_explode": cint(item_row.do_not_explode) if item_row else 0,
+		}
+		for f in BOM_SETTING_FIELDS:
+			if f != "allow_alternative_item":
+				container[f] = bom_doc.get(f)
+		builder.append("nodes", container)
+
+		op_id_by_name = {}
+		for op in sorted(bom_doc.operations or [], key=lambda o: (cint(o.sequence_id), o.idx or 0)):
+			op_nid = next_id("op")
+			op_id_by_name.setdefault(op.operation, op_nid)
+			builder.append(
+				"nodes",
+				{
+					"node_id": op_nid,
+					"node_type": "Operation",
+					"node_label": op.operation,
+					"parent_node": node_id,
+					"operation": op.operation,
+					"sequence_id": cint(op.sequence_id),
+					"workstation_type": op.workstation_type,
+					"workstation": op.workstation,
+					"hour_rate": flt(op.hour_rate),
+					"time_in_mins": flt(op.time_in_mins),
+					"operating_cost": flt(op.operating_cost),
+				},
+			)
+
+		for row in bom_doc.items or []:
+			row_parent = op_id_by_name.get(row.operation) or node_id
+			if row.bom_no and not cint(row.do_not_explode) and row.bom_no not in visited and frappe.db.exists("BOM", row.bom_no):
+				child_bom = frappe.get_doc("BOM", row.bom_no)
+				walk_bom(child_bom, next_id("sub"), row_parent, "Sub-BOM", row, visited | {row.bom_no})
+			else:
+				builder.append(
+					"nodes",
+					{
+						"node_id": next_id("sub" if row.bom_no else "rm"),
+						"node_type": "Sub-BOM" if row.bom_no else "Raw Material",
+						"node_label": row.item_name or row.item_code,
+						"parent_node": row_parent,
+						"item_code": row.item_code,
+						"qty": flt(row.qty),
+						"uom": row.uom,
+						"warehouse": row.source_warehouse or "",
+						"rate": flt(row.rate),
+						"generated_bom": row.bom_no or "",
+						"allow_alternative_item": cint(row.allow_alternative_item),
+						"sourced_by_supplier": cint(row.sourced_by_supplier),
+						"do_not_explode": cint(row.do_not_explode),
+					},
+				)
+
+		for sec in bom_doc.secondary_items or []:
+			builder.append(
+				"nodes",
+				{
+					"node_id": next_id("sec"),
+					"node_type": sec.secondary_item_type or "By-Product",
+					"node_label": sec.item_name or sec.item_code,
+					"parent_node": node_id,
+					"item_code": sec.item_code,
+					"qty": flt(sec.qty),
+					"uom": sec.uom,
+					"valuation_type": sec.valuation_type or "Valuation Rate",
+					"cost_allocation_per": flt(sec.cost_allocation_per),
+					"process_loss_per": flt(sec.process_loss_per),
+					"rate": flt(sec.cost) if (sec.valuation_type == "Manual") else 0,
+				},
+			)
+
+	walk_bom(bom, "root", None, "Finished Good", None, {bom.name})
+	cmap = {}
+	for n in builder.nodes:
+		if n.parent_node:
+			cmap.setdefault(n.parent_node, []).append(n)
+	for bnode in builder.nodes:
+		if bnode.node_type in BOM_CONTAINER_TYPES and bnode.generated_bom:
+			hf, ir, orw, sr = _build_bom_inputs(builder, bnode, cmap)
+			bnode.last_generated_hash = _compute_bom_payload_hash(builder, bnode, hf, ir, orw, sr)
+	builder.status = "Draft"
+	builder.approved_by = None
+	builder.approved_on = None
+	builder.generation_error = ""
+	builder.save()
+	return get_enriched_graph(builder.name)
 
 
 @frappe.whitelist()
