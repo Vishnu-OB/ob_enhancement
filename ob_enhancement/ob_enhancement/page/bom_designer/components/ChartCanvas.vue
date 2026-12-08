@@ -80,6 +80,18 @@ function show_top() {
 	view.y = Math.max(0, panel_bottom + EDGE_GAP - content_padding);
 }
 
+// the left edge of a horizontal chart, inside the canvas below the panel
+function show_left() {
+	const rect = canvas.value.getBoundingClientRect();
+	const panel_bottom = panel.value ? panel.value.offsetTop + panel.value.offsetHeight : 0;
+	const pad_left = parseFloat(getComputedStyle(content.value).paddingLeft) || 0;
+	const pad_top = parseFloat(getComputedStyle(content.value).paddingTop) || 0;
+
+	view.scale = Math.min(0.9, Math.max(0.6, fit_scale()));
+	view.x = Math.max(EDGE_GAP, EDGE_GAP - pad_left * view.scale);
+	view.y = Math.max(0, panel_bottom + EDGE_GAP - pad_top * view.scale);
+}
+
 // moves the view so `element` is in the middle of the canvas
 function center(element) {
 	const rect = canvas.value.getBoundingClientRect();
@@ -277,7 +289,7 @@ function on_keydown(event) {
 // the chart at full size whatever the zoom, with the open teams
 const save_image = (file_name) => export_image(content.value, file_name);
 
-defineExpose({ fit, show_top, center, keep_in_place, reveal, find_card, save_image });
+defineExpose({ fit, show_top, show_left, center, keep_in_place, reveal, find_card, save_image });
 </script>
 
 <template>

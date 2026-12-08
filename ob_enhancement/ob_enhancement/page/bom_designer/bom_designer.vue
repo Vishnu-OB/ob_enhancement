@@ -26,9 +26,14 @@ const consolidated = ref([]);
 const selected_id = ref(null);
 const expanded = reactive(new Set());
 const ops_expanded = reactive(new Set());
-const layout = ref("tree");
+const layout = ref("columns");
 const dirty = ref(false);
 const gen_progress = ref(null);
+const bottom_open = ref(false);
+const bottom_tab = ref("materials");
+const top_strip_open = ref(false);
+const last_validation = ref(null);
+const version_history = ref([]);
 const is_locked = computed(() => ["Generating", "Generated", "Archived"].includes(builder.value?.status));
 const STATUS_THEMES = {
 	Draft: "orange",
@@ -49,10 +54,10 @@ const revision_changes = computed(() =>
 const palette_category = ref("raw_material");
 const sub_bom_filter = ref("boms");
 const palette_search = ref("");
-const catalog = reactive({ items: [], boms: [], operations: [] });
+const catalog = reactive({ items: [], boms: [], operations: [], routings: [] });
 const drawer_tab = ref("details");
-const left_open = ref(true);
-const right_open = ref(true);
+const left_open = ref(false);
+const right_open = ref(false);
 const selected_palette_key = ref(null);
 
 // Pointer-based drag state (works reliably across Shadow DOM & ChartCanvas)
@@ -70,8 +75,8 @@ const hover_drop_id = ref(null);
 let node_seq = 1;
 
 const LAYOUTS = [
-	{ value: "tree", label: __("Top to bottom"), icon: "lucide-network" },
 	{ value: "columns", label: __("Left to right"), icon: "lucide-columns-3" },
+	{ value: "tree", label: __("Top to bottom"), icon: "lucide-network" },
 ];
 
 const SECONDARY_TYPES = ["Co-Product", "By-Product", "Scrap", "Additional Finished Good"];
@@ -83,9 +88,21 @@ const SECONDARY_PALETTE_META = {
 };
 const is_leaf_type = (t) => ["Raw Material", ...SECONDARY_TYPES].includes(t);
 const is_secondary_type = (t) => SECONDARY_TYPES.includes(t);
+const SECONDARY_TYPE_OPTIONS = SECONDARY_TYPES.map((t) => ({ label: __(t), value: t }));
+const NODE_BADGE_THEMES = {
+	"Finished Good": "gray",
+	"Sub-BOM": "violet",
+	Operation: "blue",
+	"Raw Material": "gray",
+	"Co-Product": "green",
+	"By-Product": "amber",
+	Scrap: "red",
+	"Additional Finished Good": "green",
+};
 
 const CATEGORIES = [
 	{ value: "raw_material", label: __("Raw Materials") },
+	{ value: "routing", label: __("Routings") },
 	{ value: "operation", label: __("Operations") },
 	{ value: "sub_bom", label: __("Sub-BOM") },
 	{ value: "co_product", label: __("Co-Product") },
@@ -130,6 +147,16 @@ const SUB_BOM_TABS = computed(() => [
 ]);
 
 const palette_entries = computed(() => {
+	if (palette_category.value === "routing") {
+		return catalog.routings.map((r) => ({
+			key: `routing:${r.name}`,
+			title: r.routing_name || r.name,
+			subtitle: r.name,
+			badge: __("Routing"),
+			badge_theme: "blue",
+			payload: { kind: "routing", node_type: "Operation", routing: r.name, node_label: r.name, label: r.name },
+		}));
+	}
 	if (palette_category.value === "operation") {
 		return catalog.operations.map((op) => ({
 			key: `op:${op.name}`,
@@ -212,6 +239,199 @@ const children_map = computed(() => {
 const root_node = computed(() => nodes.value.find((n) => n.node_type === "Finished Good") || null);
 const selected_node = computed(() => nodes_by_id.value[selected_id.value] || null);
 
+const WORKFLOW_STEPS = [
+	{ key: "Draft", label: __("Draft") },
+	{ key: "Validated", label: __("Validated") },
+	{ key: "Approved", label: __("Approved") },
+	{ key: "Generated", label: __("Generated") },
+];
+
+function workflow_step_state(step_key) {
+	const st = builder.value?.status || "Draft";
+	const order = ["Draft", "Validated", "Approved", "Generated"];
+	const cur = st === "Generating" || st === "Failed" ? 2 : Math.max(0, order.indexOf(st));
+	const idx = order.indexOf(step_key);
+	if (idx < cur) return "done";
+	if (idx === cur) return "now";
+	return "todo";
+}
+
+function on_step_click(step_key) {
+	if (is_locked.value) return;
+	if (step_key === "Validated" && builder.value?.status === "Draft") validate_design();
+	else if (step_key === "Approved" && builder.value?.status === "Validated") approve_design();
+	else if (step_key === "Generated" && (builder.value?.status === "Approved" || builder.value?.status === "Failed")) generate_boms(false);
+}
+
+const top_kpis = computed(() => {
+	const ops = nodes.value.filter((n) => n.node_type === "Operation");
+	const mins = Math.round(ops.reduce((s, o) => s + (Number(o.time_in_mins) || 0), 0));
+	const hrs = Math.floor(mins / 60);
+	const rem = mins % 60;
+	const duration = hrs ? (rem ? `${hrs}h ${rem}m` : `${hrs}h`) : `${mins}m`;
+	const short_cnt = consolidated.value.filter((m) => m.shortage_qty > 0 && m.is_stock_item !== 0).length;
+	const sec_labels = [
+		...new Set(
+			nodes.value
+				.filter((n) => is_secondary_type(n.node_type))
+				.map((n) => (n.node_type === "Scrap" ? __("scrap") : n.node_label || n.item_name || n.node_type)),
+		),
+	].slice(0, 2);
+	return {
+		op_count: ops.length,
+		duration,
+		mat_count: consolidated.value.length,
+		short_cnt,
+		recovered_hint: sec_labels.join(" + "),
+	};
+});
+
+const material_used_in = computed(() => {
+	const map = {};
+	for (const n of nodes.value) {
+		if (n.node_type !== "Raw Material" || !n.item_code) continue;
+		const p = nodes_by_id.value[n.parent_node];
+		const label = p ? (p.node_label || p.item_name || p.operation || p.item_code || p.node_id) : __("Design");
+		const entry = (map[n.item_code] = map[n.item_code] || { labels: [], node_ids: [] });
+		if (!entry.labels.includes(label)) entry.labels.push(label);
+		entry.node_ids.push(n.node_id);
+	}
+	return map;
+});
+
+const cost_breakdown = computed(() => {
+	const bqty = Number(builder.value?.quantity) || 1;
+	const rows = [];
+	const rollup = (container) => {
+		let mats = 0;
+		let ops = 0;
+		let rec = 0;
+		const queue = [...(children_map.value[container.node_id] || [])];
+		while (queue.length) {
+			const c = queue.shift();
+			if (c.node_type === "Operation") {
+				ops += Number(c.operating_cost) || 0;
+				queue.push(...(children_map.value[c.node_id] || []));
+			} else if (c.node_type === "Raw Material") {
+				mats += Number(c.total_amount) || (Number(c.qty) || 0) * (Number(c.unit_price ?? c.rate) || 0);
+			} else if (c.node_type === "Sub-BOM") {
+				mats += rollup(c).total_cost;
+			} else if (is_secondary_type(c.node_type)) {
+				rec += Number(c.total_amount) || (Number(c.qty) || 0) * (Number(c.unit_price ?? c.rate) || 0);
+			}
+		}
+		if (container.node_type === "Finished Good" && builder.value?.fg_based_operating_cost && ops === 0) {
+			ops = (Number(builder.value?.operating_cost_per_bom_quantity) || 0) * (Number(container.qty) || bqty);
+		}
+		const total = Math.max(0, mats + ops - rec);
+		const qty = Number(container.qty) || 1;
+		const row = {
+			node_id: container.node_id,
+			name: container.item_name || container.node_label || container.item_code || container.node_id,
+			materials_cost: Number(mats.toFixed(2)),
+			operating_cost: Number(ops.toFixed(2)),
+			recovered_cost: Number(rec.toFixed(2)),
+			total_cost: Number(total.toFixed(2)),
+			unit_cost: Number((total / qty).toFixed(2)),
+		};
+		rows.push(row);
+		return row;
+	};
+	const root_row = root_node.value ? rollup(root_node.value) : { materials_cost: 0, operating_cost: 0, recovered_cost: 0, total_cost: 0, unit_cost: 0 };
+	return { summary: root_row, rows };
+});
+
+const bottom_checks = computed(() => {
+	const items = [];
+	if (last_validation.value) {
+		for (const msg of last_validation.value.errors || []) items.push({ level: "error", message: msg, node_id: null });
+		for (const msg of last_validation.value.warnings || []) items.push({ level: "warn", message: msg, node_id: null });
+	}
+	for (const n of nodes.value) {
+		if (n.node_type !== "Operation" && !n.item_code) {
+			items.push({ level: "error", message: __("{0}: Missing Item Code", [n.node_label || n.node_id]), node_id: n.node_id });
+		}
+		if (n.node_type !== "Operation" && (Number(n.qty) || 0) <= 0) {
+			items.push({ level: "error", message: __("{0}: Quantity must be greater than 0", [n.node_label || n.node_id]), node_id: n.node_id });
+		}
+		if (n.node_type === "Operation" && !n.operation) {
+			items.push({ level: "error", message: __("{0}: Operation not selected", [n.node_label || n.node_id]), node_id: n.node_id });
+		}
+	}
+	for (const m of consolidated.value) {
+		if (m.shortage_qty > 0 && m.is_stock_item !== 0) {
+			items.push({
+				level: "warn",
+				message: __("{0}: Short by {1} {2} in {3}", [m.item_code, m.shortage_qty, m.stock_uom || "", m.warehouse || __("Warehouse")]),
+				node_id: material_used_in.value[m.item_code]?.node_ids?.[0] || null,
+			});
+		}
+	}
+	return items;
+});
+
+const BOTTOM_TABS = computed(() => [
+	{ value: "materials", label: `${__("Materials")} (${consolidated.value.length})`, icon: "lucide-boxes" },
+	{ value: "cost", label: __("Cost breakdown"), icon: "lucide-pie-chart" },
+	{ value: "checks", label: `${__("Checks")} (${bottom_checks.value.length})`, icon: "lucide-list-checks" },
+	{ value: "history", label: __("History"), icon: "lucide-history" },
+]);
+
+const BOTTOM_EXPORT_ITEMS = computed(() => [
+	{ label: __("Export Materials (Excel / CSV)"), icon: "lucide-file-spreadsheet", onClick: () => export_materials_excel() },
+	{ label: __("Create Material Request (Shortages)"), icon: "lucide-shopping-cart", onClick: () => create_material_request() },
+]);
+
+function jump_to_node(node_id) {
+	if (!node_id || !nodes_by_id.value[node_id]) return;
+	let cur = nodes_by_id.value[node_id];
+	while (cur?.parent_node && nodes_by_id.value[cur.parent_node]) {
+		const p = nodes_by_id.value[cur.parent_node];
+		expanded.add(p.node_id);
+		p.is_collapsed = 0;
+		if (p.node_type === "Operation") ops_expanded.add(p.parent_node);
+		cur = p;
+	}
+	select_node(node_id);
+	nextTick(() => canvas.value?.reveal?.(node_id));
+}
+
+function export_materials_excel() {
+	if (!consolidated.value.length) return;
+	const rows = [
+		["Item", "Item Code", "Used in", "Needed", "UOM", "In Stock", "Short", "Rate", "Amount", "Status"],
+		...consolidated.value.map((m) => [
+			m.item_name || m.item_code,
+			m.item_code,
+			(material_used_in.value[m.item_code]?.labels || []).join(", "),
+			m.required_qty,
+			m.stock_uom || "",
+			m.net_available_stock,
+			m.shortage_qty,
+			m.unit_price,
+			m.total_amount,
+			m.stock_status,
+		]),
+	];
+	frappe.tools?.downloadify?.(rows, null, `${builder_name.value || "bom"}_materials`);
+}
+
+function create_material_request(single_mat = null) {
+	const items_src = single_mat
+		? [single_mat]
+		: consolidated.value.filter((m) => m.shortage_qty > 0 && m.is_stock_item !== 0);
+	const items = (items_src.length ? items_src : consolidated.value.filter((m) => m.is_stock_item !== 0)).map((m) => ({
+		item_code: m.item_code,
+		qty: m.shortage_qty > 0 ? m.shortage_qty : m.required_qty,
+		warehouse: m.warehouse || builder.value?.warehouse || "",
+	}));
+	if (!items.length) {
+		frappe.show_alert({ message: __("No stock materials available to request."), indicator: "orange" });
+		return;
+	}
+	frappe.new_doc("Material Request", { material_request_type: "Purchase", company: builder.value?.company || "", items });
+}
+
 const valid_parents_for_selected = computed(() => {
 	const node = selected_node.value;
 	if (!node) return [];
@@ -263,10 +483,44 @@ async function load_builders() {
 const raw_material_items = computed(() => catalog.items.filter((it) => !it.default_bom));
 
 async function load_catalog() {
-	const res = await frappe.xcall(`${API}.get_palette_catalog`, { search: palette_search.value });
+	const routing_filters = palette_search.value ? { name: ["like", `%${palette_search.value}%`] } : {};
+	const [res, routings] = await Promise.all([
+		frappe.xcall(`${API}.get_palette_catalog`, { search: palette_search.value }),
+		frappe.db.get_list("Routing", {
+			fields: ["name", "routing_name"],
+			filters: routing_filters,
+			order_by: "modified desc",
+			limit: 100,
+		}),
+	]);
 	catalog.items = res?.items || [];
 	catalog.boms = res?.boms || [];
 	catalog.operations = res?.operations || [];
+	catalog.routings = routings || [];
+}
+
+async function load_version_history(name) {
+	if (!name) return;
+	try {
+		const vers = await frappe.db.get_list("Version", {
+			filters: { ref_doctype: "BOM Builder", docname: name },
+			fields: ["owner", "creation", "data"],
+			order_by: "creation desc",
+			limit: 20,
+		});
+		version_history.value = (vers || []).map((v) => {
+			let summary = __("Updated design");
+			try {
+				const d = JSON.parse(v.data || "{}");
+				const changed = (d.changed || []).map((c) => c[0]).slice(0, 4);
+				if (changed.length) summary = `${__("Updated")}: ${changed.join(", ")}`;
+				else if ((d.added || []).length || (d.removed || []).length) summary = __("Updated BOM structure");
+			} catch (_) {}
+			return { who: v.owner, when: frappe.datetime?.str_to_user?.(v.creation) || v.creation, what: summary };
+		});
+	} catch (_) {
+		version_history.value = [];
+	}
 }
 
 async function load_builder(name) {
@@ -280,16 +534,18 @@ async function load_builder(name) {
 	consolidated.value = res.consolidated_materials || [];
 	node_seq = nodes.value.length + 1;
 	dirty.value = false;
+	if (switched) last_validation.value = null;
 	expanded.clear();
 	ops_expanded.clear();
 	for (const n of nodes.value) {
-		if (n.node_type !== "Operation" && !n.is_collapsed) expanded.add(n.node_id);
+		if (!n.is_collapsed) expanded.add(n.node_id);
 	}
 	if (switched || !selected_id.value || !nodes_by_id.value[selected_id.value]) {
 		selected_id.value = root_node.value?.node_id || null;
 	}
+	load_version_history(name);
 	await nextTick();
-	canvas.value?.show_top();
+	layout.value === "columns" ? canvas.value?.show_left?.() : canvas.value?.show_top?.();
 }
 
 async function on_select_builder(name) {
@@ -319,7 +575,7 @@ async function toggle_expand_all() {
 		}
 	}
 	await nextTick();
-	canvas.value?.show_top();
+	layout.value === "columns" ? canvas.value?.show_left?.() : canvas.value?.show_top?.();
 }
 
 function toggle_ops_group(id) {
@@ -455,12 +711,21 @@ function select_catalog_item(key, payload) {
 	selected_palette_key.value = key;
 	if (is_locked.value) return;
 	const target = selected_node.value || root_node.value;
-	if (!target || is_leaf_type(target.node_type)) return;
+	if (!target) return;
+	if (payload.kind === "routing") {
+		const container = target.node_type === "Operation" ? nodes_by_id.value[target.parent_node] : target;
+		if (container && !is_leaf_type(container.node_type)) import_routing_operations(container, payload.routing);
+		return;
+	}
+	if (is_leaf_type(target.node_type)) return;
 	add_child(target, payload.node_type, payload);
 }
 
 function can_accept_drop(target, payload) {
 	if (!payload || !target || is_leaf_type(target.node_type)) return false;
+	if (payload.kind === "routing") {
+		return target.node_type === "Finished Good" || target.node_type === "Sub-BOM";
+	}
 	if (payload.kind === "catalog") {
 		return true;
 	}
@@ -538,7 +803,9 @@ function on_pointer_up(event) {
 	const target = resolve_drop_target(hit, payload);
 	if (!target || !can_accept_drop(target, payload)) return;
 
-	if (payload.kind === "catalog") {
+	if (payload.kind === "routing") {
+		import_routing_operations(target, payload.routing);
+	} else if (payload.kind === "catalog") {
 		add_child(target, payload.node_type, payload);
 	} else if (payload.kind === "move_node") {
 		const moving = nodes_by_id.value[payload.node_id];
@@ -703,6 +970,7 @@ async function save_design() {
 		nodes.value = res.nodes || [];
 		consolidated.value = res.consolidated_materials || [];
 		dirty.value = false;
+		load_version_history(builder_name.value);
 		frappe.show_alert({ message: __("Design saved"), indicator: "green" });
 	}
 }
@@ -712,9 +980,14 @@ async function validate_design() {
 	if (dirty.value) await save_design();
 	const res = await frappe.xcall(`${API}.validate_design`, { builder_name: builder_name.value });
 	if (!res) return;
+	last_validation.value = res;
 	if (res.errors?.length) {
+		bottom_tab.value = "checks";
+		bottom_open.value = true;
 		frappe.msgprint({ title: __("Validation Errors"), indicator: "red", message: res.errors.join("<br>") });
 	} else if (res.warnings?.length) {
+		bottom_tab.value = "checks";
+		bottom_open.value = true;
 		frappe.msgprint({ title: __("Validated with Stock Warnings"), indicator: "orange", message: res.warnings.join("<br>") });
 	} else {
 		frappe.show_alert({ message: __("Design validated successfully"), indicator: "green" });
@@ -806,9 +1079,9 @@ async function on_generation_event(evt) {
 	}
 }
 
-async function import_routing_operations(container_node) {
+async function import_routing_operations(container_node, explicit_routing = null) {
 	if (!container_node || is_locked.value) return;
-	const routing = container_node.node_type === "Finished Good" ? builder.value?.routing : container_node.routing;
+	const routing = explicit_routing || (container_node.node_type === "Finished Good" ? builder.value?.routing : container_node.routing);
 	if (!routing) {
 		frappe.msgprint(__("Select a Routing first."));
 		return;
@@ -818,14 +1091,16 @@ async function import_routing_operations(container_node) {
 		frappe.msgprint(__("No operations found in Routing {0}.", [routing]));
 		return;
 	}
+	if (container_node.node_type === "Finished Good") builder.value.routing = routing;
+	else if (container_node.node_type === "Sub-BOM") container_node.routing = routing;
 	expanded.add(container_node.node_id);
 	ops_expanded.add(container_node.node_id);
 	container_node.is_collapsed = 0;
-	for (const op of ops) {
+	ops.forEach((op, idx) => {
 		add_child(container_node, "Operation", {
 			node_label: op.operation,
 			operation: op.operation,
-			sequence_id: op.sequence_id || 0,
+			sequence_id: op.sequence_id || idx + 1,
 			workstation_type: op.workstation_type || "",
 			workstation: op.workstation || "",
 			hour_rate: Number(op.hour_rate || 0),
@@ -837,10 +1112,33 @@ async function import_routing_operations(container_node) {
 			created.time_in_mins = Number(op.time_in_mins || 0);
 			created.operating_cost = Number(op.operating_cost || 0);
 		}
-	}
+	});
 	selected_id.value = container_node.node_id;
 	dirty.value = true;
 	frappe.show_alert({ message: __("Imported {0} operation(s) from {1}", [ops.length, routing]), indicator: "green" });
+}
+
+function open_add_routing_dialog(container_node) {
+	if (!container_node || is_locked.value) return;
+	const d = new frappe.ui.Dialog({
+		title: __("Add Routing Operations"),
+		fields: [
+			{
+				fieldtype: "Link",
+				fieldname: "routing",
+				label: __("Routing"),
+				options: "Routing",
+				reqd: 1,
+				default: container_node.node_type === "Finished Good" ? builder.value?.routing : container_node.routing,
+			},
+		],
+		primary_action_label: __("Add Operations"),
+		primary_action: async (vals) => {
+			d.hide();
+			await import_routing_operations(container_node, vals.routing);
+		},
+	});
+	d.show();
 }
 
 function open_import_bom_dialog() {
@@ -939,6 +1237,7 @@ provide("bom_chart", {
 	expanded,
 	ops_expanded,
 	layout,
+	builder,
 	selected_id,
 	hover_drop_id,
 	is_locked,
@@ -947,6 +1246,8 @@ provide("bom_chart", {
 	toggle_details,
 	select_node,
 	add_child,
+	open_add_routing_dialog,
+	import_routing_operations,
 	delete_node,
 	start_pointer_drag,
 	format_curr,
@@ -1027,6 +1328,14 @@ onBeforeUnmount(() => {
 			</div>
 
 			<div class="flex flex-wrap items-center gap-2">
+				<Button
+					v-if="builder"
+					:label="top_strip_open ? __('Hide Summary') : __('Show Summary')"
+					:icon-left="top_strip_open ? 'lucide-chevron-up' : 'lucide-chevron-down'"
+					variant="ghost"
+					size="sm"
+					@click="top_strip_open = !top_strip_open"
+				/>
 				<Dropdown :options="ACTION_ITEMS">
 					<Button :label="__('Actions')" icon-right="lucide-chevron-down" size="sm" />
 				</Dropdown>
@@ -1052,6 +1361,120 @@ onBeforeUnmount(() => {
 				{{ builder.generation_error || __("Check Error Log for details.") }}
 			</div>
 			<Button :label="__('Retry')" size="sm" theme="red" variant="subtle" @click="generate_boms(false)" />
+		</div>
+
+		<!-- Collapsible Workflow Stepper + 5 KPI Strip -->
+		<div
+			v-if="builder && top_strip_open"
+			class="flex shrink-0 flex-wrap items-center gap-3 border-b border-outline-gray-2 px-3 py-2"
+			style="background-color: #ffffff; opacity: 1;"
+		>
+			<div class="flex items-center gap-1 pr-2">
+				<template v-for="(s, idx) in WORKFLOW_STEPS" :key="s.key">
+					<button
+						type="button"
+						class="flex items-center gap-1.5 rounded-full px-2 py-1 text-xs transition"
+						:class="
+							workflow_step_state(s.key) === 'now'
+								? 'bg-surface-gray-2 font-semibold text-ink-gray-9'
+								: workflow_step_state(s.key) === 'done'
+									? 'text-ink-gray-8 hover:bg-surface-gray-1'
+									: 'text-ink-gray-5 hover:bg-surface-gray-1'
+						"
+						@click="on_step_click(s.key)"
+					>
+						<Badge
+							:theme="workflow_step_state(s.key) === 'done' ? 'green' : 'gray'"
+							:variant="workflow_step_state(s.key) === 'now' ? 'solid' : 'subtle'"
+							size="sm"
+							:label="workflow_step_state(s.key) === 'done' ? '✓' : String(idx + 1)"
+						/>
+						<span>{{ s.label }}</span>
+					</button>
+					<span v-if="idx < WORKFLOW_STEPS.length - 1" class="h-px w-4 bg-outline-gray-3" />
+				</template>
+			</div>
+
+			<Divider orientation="vertical" class="!h-8" />
+
+			<div class="grid flex-1 grid-cols-2 gap-2 sm:grid-cols-5">
+				<button
+					type="button"
+					class="rounded-5 border border-outline-gray-2 px-3 py-1.5 text-left hover:bg-surface-gray-1"
+					style="background-color: #ffffff; opacity: 1;"
+					@click="bottom_tab = 'cost'; bottom_open = true"
+				>
+					<div class="flex items-center gap-1 text-[11px] text-ink-gray-5">
+						<Button icon="lucide-tag" variant="ghost" size="sm" class="!pointer-events-none !size-3.5 !p-0 text-ink-gray-5" />
+						<span class="truncate">{{ root_node?.uom ? __("Cost per {0}", [root_node.uom]) : __("Cost per unit") }}</span>
+					</div>
+					<div class="truncate text-sm font-semibold text-ink-gray-9">{{ format_curr(cost_breakdown.summary.unit_cost) }}</div>
+				</button>
+
+				<button
+					type="button"
+					class="rounded-5 border border-outline-gray-2 px-3 py-1.5 text-left hover:bg-surface-gray-1"
+					style="background-color: #ffffff; opacity: 1;"
+					@click="bottom_tab = 'cost'; bottom_open = true"
+				>
+					<div class="flex items-center gap-1 text-[11px] text-ink-gray-5">
+						<Button icon="lucide-layers" variant="ghost" size="sm" class="!pointer-events-none !size-3.5 !p-0 text-ink-gray-5" />
+						<span class="truncate">{{ __("Batch of {0} {1}", [builder.quantity || 1, root_node?.uom || ""]) }}</span>
+					</div>
+					<div class="truncate text-sm font-semibold text-ink-gray-9">{{ format_curr(cost_breakdown.summary.total_cost) }}</div>
+				</button>
+
+				<button
+					type="button"
+					class="rounded-5 border border-outline-gray-2 px-3 py-1.5 text-left hover:bg-surface-gray-1"
+					style="background-color: #ffffff; opacity: 1;"
+					@click="bottom_tab = 'materials'; bottom_open = true"
+				>
+					<div class="flex items-center gap-1 text-[11px] text-ink-gray-5">
+						<Button icon="lucide-boxes" variant="ghost" size="sm" class="!pointer-events-none !size-3.5 !p-0 text-ink-gray-5" />
+						<span class="truncate">{{ __("Materials") }}</span>
+					</div>
+					<div class="truncate text-sm font-semibold text-ink-gray-9">
+						{{ top_kpis.mat_count }}
+						<span v-if="top_kpis.short_cnt" class="ms-1 text-xs font-medium text-red-600">{{ top_kpis.short_cnt }} {{ __("short") }}</span>
+					</div>
+				</button>
+
+				<div class="rounded-5 border border-outline-gray-2 px-3 py-1.5" style="background-color: #ffffff; opacity: 1;">
+					<div class="flex items-center gap-1 text-[11px] text-ink-gray-5">
+						<Button icon="lucide-cog" variant="ghost" size="sm" class="!pointer-events-none !size-3.5 !p-0 text-ink-gray-5" />
+						<span class="truncate">{{ __("Operations") }}</span>
+					</div>
+					<div class="truncate text-sm font-semibold text-ink-gray-9">
+						{{ top_kpis.op_count }}
+						<span class="ms-1 text-xs font-normal text-ink-gray-5">{{ top_kpis.duration }}</span>
+					</div>
+				</div>
+
+				<button
+					type="button"
+					class="rounded-5 border border-outline-gray-2 px-3 py-1.5 text-left hover:bg-surface-gray-1"
+					style="background-color: #ffffff; opacity: 1;"
+					@click="bottom_tab = 'cost'; bottom_open = true"
+				>
+					<div class="flex items-center gap-1 text-[11px] text-ink-gray-5">
+						<Button icon="lucide-recycle" variant="ghost" size="sm" class="!pointer-events-none !size-3.5 !p-0 text-ink-gray-5" />
+						<span class="truncate">{{ __("Recovered") }}</span>
+					</div>
+					<div class="truncate text-sm font-semibold text-ink-gray-9">
+						{{ format_curr(cost_breakdown.summary.recovered_cost) }}
+						<span v-if="top_kpis.recovered_hint" class="ms-1 text-xs font-normal text-ink-gray-5">{{ top_kpis.recovered_hint }}</span>
+					</div>
+				</button>
+			</div>
+
+			<Button
+				icon="lucide-chevron-up"
+				variant="ghost"
+				size="sm"
+				:title="__('Collapse summary')"
+				@click="top_strip_open = false"
+			/>
 		</div>
 
 		<!-- 3-Panel Body -->
@@ -1105,9 +1528,9 @@ onBeforeUnmount(() => {
 						</span>
 						<Button
 							v-if="!is_locked"
-							:label="palette_category === 'operation' ? __('+ New Operation') : __('+ New Item')"
+							:label="palette_category === 'routing' ? __('+ New Routing') : palette_category === 'operation' ? __('+ New Operation') : __('+ New Item')"
 							size="sm"
-							@click="open_quick_create(palette_category === 'operation' ? 'Operation' : 'Item')"
+							@click="open_quick_create(palette_category === 'routing' ? 'Routing' : palette_category === 'operation' ? 'Operation' : 'Item')"
 						/>
 					</div>
 				</div>
@@ -1223,6 +1646,17 @@ onBeforeUnmount(() => {
 							{{ __("Select a node on the chart to edit its details.") }}
 						</div>
 						<div v-else class="space-y-3 text-xs">
+							<div class="flex items-center justify-between gap-2 border-b border-outline-gray-1 pb-2">
+								<span class="truncate font-semibold text-ink-gray-9">
+									{{ selected_node.node_label || selected_node.item_name || selected_node.item_code || selected_node.operation }}
+								</span>
+								<Badge
+									:theme="NODE_BADGE_THEMES[selected_node.node_type] || 'gray'"
+									size="sm"
+									:label="selected_node.node_type"
+								/>
+							</div>
+
 							<div class="flex flex-wrap gap-1 border-b border-outline-gray-1 pb-2">
 								<template v-if="!is_locked">
 									<Button
@@ -1301,6 +1735,16 @@ onBeforeUnmount(() => {
 										:label="selected_node.stock_status || 'Shortage'"
 									/>
 								</div>
+							</div>
+
+							<div v-if="is_secondary_type(selected_node.node_type)" class="space-y-1">
+								<FormLabel :label="__('Secondary Item Type')" />
+								<Select
+									:modelValue="selected_node.node_type"
+									:options="SECONDARY_TYPE_OPTIONS"
+									:disabled="is_locked"
+									@update:modelValue="(v) => { selected_node.node_type = v; dirty = true; }"
+								/>
 							</div>
 
 							<FormControl
@@ -1493,23 +1937,30 @@ onBeforeUnmount(() => {
 								<!-- Item Line Options (Raw Material / Sub-BOM) -->
 								<div v-if="selected_node.node_type === 'Raw Material' || selected_node.node_type === 'Sub-BOM'" class="space-y-1.5 border-t border-outline-gray-1 pt-2">
 									<Checkbox
-										v-model="selected_node.allow_alternative_item"
+										:modelValue="Boolean(selected_node.allow_alternative_item)"
 										:label="__('Allow Alternative Item')"
 										:disabled="is_locked"
-										@update:modelValue="dirty = true"
+										@update:modelValue="(v) => { selected_node.allow_alternative_item = v ? 1 : 0; dirty = true; }"
 									/>
 									<Checkbox
-										v-model="selected_node.sourced_by_supplier"
+										:modelValue="Boolean(selected_node.sourced_by_supplier)"
 										:label="__('Sourced by Supplier')"
 										:disabled="is_locked"
-										@update:modelValue="dirty = true"
+										@update:modelValue="(v) => { selected_node.sourced_by_supplier = v ? 1 : 0; dirty = true; }"
 									/>
 									<Checkbox
 										v-if="selected_node.node_type === 'Sub-BOM'"
-										v-model="selected_node.do_not_explode"
+										:modelValue="Boolean(selected_node.do_not_explode)"
 										:label="__('Do Not Explode')"
 										:disabled="is_locked"
-										@update:modelValue="dirty = true"
+										@update:modelValue="(v) => { selected_node.do_not_explode = v ? 1 : 0; dirty = true; }"
+									/>
+									<Checkbox
+										v-if="selected_node.node_type === 'Sub-BOM'"
+										:modelValue="Boolean(selected_node.is_phantom_bom)"
+										:label="__('Is Phantom BOM')"
+										:disabled="is_locked"
+										@update:modelValue="(v) => { selected_node.is_phantom_bom = v ? 1 : 0; dirty = true; }"
 									/>
 								</div>
 
@@ -1542,12 +1993,6 @@ onBeforeUnmount(() => {
 										/>
 									</div>
 									<template v-if="selected_node.node_type === 'Sub-BOM'">
-										<Checkbox
-											v-model="selected_node.is_phantom_bom"
-											:label="__('Is Phantom BOM')"
-											:disabled="is_locked"
-											@update:modelValue="dirty = true"
-										/>
 										<div class="space-y-1">
 											<FormLabel :label="__('Transfer Material Against')" />
 											<Select
@@ -1558,10 +2003,10 @@ onBeforeUnmount(() => {
 											/>
 										</div>
 										<Checkbox
-											v-model="selected_node.inspection_required"
+											:modelValue="Boolean(selected_node.inspection_required)"
 											:label="__('Quality Inspection Required')"
 											:disabled="is_locked"
-											@update:modelValue="dirty = true"
+											@update:modelValue="(v) => { selected_node.inspection_required = v ? 1 : 0; dirty = true; }"
 										/>
 										<LinkField
 											v-if="selected_node.inspection_required"
@@ -1854,7 +2299,199 @@ onBeforeUnmount(() => {
 			</div>
 		</div>
 
-		<!-- Floating Drag Ghost -->
+		<!-- Bottom Collapsible Drawer (Materials / Cost breakdown / Checks / History) -->
+		<div
+			v-if="builder"
+			class="flex shrink-0 flex-col border-t border-outline-gray-2 bg-surface-white transition-all"
+			:class="bottom_open ? 'h-56' : 'h-10'"
+			style="background-color: #ffffff; opacity: 1;"
+		>
+			<div class="flex h-10 shrink-0 items-center gap-2 border-b border-outline-gray-1 px-3">
+				<div @click="bottom_open = true">
+					<TabButtons v-model="bottom_tab" :options="BOTTOM_TABS" />
+				</div>
+				<div class="flex-1" />
+				<div class="flex items-center">
+					<Button
+						:label="__('Export Excel')"
+						variant="ghost"
+						size="sm"
+						icon-left="lucide-file-spreadsheet"
+						:disabled="!consolidated.length"
+						@click="export_materials_excel"
+					/>
+					<Dropdown :options="BOTTOM_EXPORT_ITEMS">
+						<Button variant="ghost" size="sm" icon="lucide-chevron-down" />
+					</Dropdown>
+				</div>
+				<Button
+					variant="ghost"
+					size="sm"
+					:icon="bottom_open ? 'lucide-chevron-down' : 'lucide-chevron-up'"
+					:title="bottom_open ? __('Minimize') : __('Expand')"
+					@click="bottom_open = !bottom_open"
+				/>
+			</div>
+
+			<div v-if="bottom_open" class="min-h-0 flex-1 overflow-auto text-xs">
+				<!-- Materials Table -->
+				<template v-if="bottom_tab === 'materials'">
+					<div v-if="!consolidated.length" class="p-4 text-ink-gray-5">{{ __("No raw materials in this design yet.") }}</div>
+					<table v-else class="w-full border-collapse">
+						<thead class="sticky top-0 bg-surface-gray-1 text-left text-ink-gray-6" style="background-color: #f8f8f8;">
+							<tr>
+								<th class="border-b border-outline-gray-2 px-3 py-1.5 font-medium">{{ __("Item") }}</th>
+								<th class="border-b border-outline-gray-2 px-3 py-1.5 font-medium">{{ __("Used in") }}</th>
+								<th class="border-b border-outline-gray-2 px-3 py-1.5 text-right font-medium">{{ __("Needed") }}</th>
+								<th class="border-b border-outline-gray-2 px-3 py-1.5 text-right font-medium">{{ __("In stock") }}</th>
+								<th class="border-b border-outline-gray-2 px-3 py-1.5 text-right font-medium">{{ __("Short") }}</th>
+								<th class="border-b border-outline-gray-2 px-3 py-1.5 text-right font-medium">{{ __("Rate") }}</th>
+								<th class="border-b border-outline-gray-2 px-3 py-1.5 text-right font-medium">{{ __("Amount") }}</th>
+								<th class="border-b border-outline-gray-2 px-3 py-1.5 font-medium">{{ __("Status") }}</th>
+								<th class="border-b border-outline-gray-2 px-3 py-1.5 text-right font-medium" />
+							</tr>
+						</thead>
+						<tbody>
+							<tr
+								v-for="m in consolidated"
+								:key="`${m.item_code}-${m.warehouse}`"
+								class="cursor-pointer border-b border-outline-gray-1 hover:bg-surface-gray-1"
+								@click="material_used_in[m.item_code]?.node_ids?.[0] && jump_to_node(material_used_in[m.item_code].node_ids[0])"
+							>
+								<td class="px-3 py-1.5">
+									<div class="font-medium text-ink-gray-9">{{ m.item_name || m.item_code }}</div>
+									<div class="text-[11px] text-ink-gray-5">{{ m.item_code }}</div>
+								</td>
+								<td class="max-w-[220px] truncate px-3 py-1.5 text-ink-gray-7">
+									{{ (material_used_in[m.item_code]?.labels || []).join(", ") || m.warehouse || "—" }}
+								</td>
+								<td class="px-3 py-1.5 text-right">{{ m.required_qty }} {{ m.stock_uom }}</td>
+								<td class="px-3 py-1.5 text-right">{{ m.is_stock_item === 0 ? "—" : m.net_available_stock }}</td>
+								<td class="px-3 py-1.5 text-right" :class="m.shortage_qty > 0 ? 'font-medium text-red-600' : 'text-ink-gray-6'">
+									{{ m.is_stock_item === 0 ? "—" : (m.shortage_qty > 0 ? `${m.shortage_qty} ${m.stock_uom || ""}` : 0) }}
+								</td>
+								<td class="px-3 py-1.5 text-right">{{ format_curr(m.unit_price) }}</td>
+								<td class="px-3 py-1.5 text-right font-medium">{{ format_curr(m.total_amount) }}</td>
+								<td class="px-3 py-1.5">
+									<Badge
+										:theme="m.stock_status === 'Sufficient' ? 'green' : m.stock_status === 'Partial Availability' ? 'amber' : 'red'"
+										size="sm"
+										:label="m.stock_status === 'Shortage' ? __('Short') : m.stock_status === 'Sufficient' ? __('In Stock') : m.stock_status"
+									/>
+								</td>
+								<td class="px-3 py-1.5 text-right" @click.stop>
+									<Button
+										v-if="m.shortage_qty > 0 && m.is_stock_item !== 0"
+										size="sm"
+										variant="ghost"
+										:label="__('Request')"
+										icon-left="lucide-shopping-cart"
+										@click="create_material_request(m)"
+									/>
+								</td>
+							</tr>
+						</tbody>
+					</table>
+				</template>
+
+				<!-- Cost Breakdown -->
+				<template v-else-if="bottom_tab === 'cost'">
+					<div class="grid h-full grid-cols-1 gap-4 p-3 sm:grid-cols-3">
+						<div class="space-y-2 border-r border-outline-gray-1 pr-3">
+							<div class="flex justify-between"><span>{{ __("Materials") }}</span><b>{{ format_curr(cost_breakdown.summary.materials_cost) }}</b></div>
+							<div class="flex justify-between"><span>{{ __("Operations") }}</span><b>{{ format_curr(cost_breakdown.summary.operating_cost) }}</b></div>
+							<div class="flex justify-between text-green-700"><span>{{ __("Recovered") }}</span><b>-{{ format_curr(cost_breakdown.summary.recovered_cost) }}</b></div>
+							<Divider />
+							<div class="flex justify-between font-semibold text-ink-gray-9">
+								<span>{{ __("Batch Total") }}</span><span>{{ format_curr(cost_breakdown.summary.total_cost) }}</span>
+							</div>
+							<div class="flex justify-between text-ink-gray-7">
+								<span>{{ __("Cost per unit") }}</span><b>{{ format_curr(cost_breakdown.summary.unit_cost) }}</b>
+							</div>
+						</div>
+						<div class="overflow-auto sm:col-span-2">
+							<table class="w-full border-collapse">
+								<thead class="sticky top-0 bg-surface-gray-1 text-left text-ink-gray-6" style="background-color: #f8f8f8;">
+									<tr>
+										<th class="border-b border-outline-gray-2 px-2 py-1 font-medium">{{ __("Assembly") }}</th>
+										<th class="border-b border-outline-gray-2 px-2 py-1 text-right font-medium">{{ __("Materials") }}</th>
+										<th class="border-b border-outline-gray-2 px-2 py-1 text-right font-medium">{{ __("Operations") }}</th>
+										<th class="border-b border-outline-gray-2 px-2 py-1 text-right font-medium">{{ __("Total") }}</th>
+										<th class="border-b border-outline-gray-2 px-2 py-1 text-right font-medium">{{ __("/ Unit") }}</th>
+									</tr>
+								</thead>
+								<tbody>
+									<tr
+										v-for="row in cost_breakdown.rows"
+										:key="row.node_id"
+										class="cursor-pointer border-b border-outline-gray-1 hover:bg-surface-gray-1"
+										@click="jump_to_node(row.node_id)"
+									>
+										<td class="px-2 py-1 font-medium text-ink-gray-9">{{ row.name }}</td>
+										<td class="px-2 py-1 text-right">{{ format_curr(row.materials_cost) }}</td>
+										<td class="px-2 py-1 text-right">{{ format_curr(row.operating_cost) }}</td>
+										<td class="px-2 py-1 text-right font-medium">{{ format_curr(row.total_cost) }}</td>
+										<td class="px-2 py-1 text-right">{{ format_curr(row.unit_cost) }}</td>
+									</tr>
+								</tbody>
+							</table>
+						</div>
+					</div>
+				</template>
+
+				<!-- Checks -->
+				<template v-else-if="bottom_tab === 'checks'">
+					<div class="flex items-center justify-between border-b border-outline-gray-1 px-3 py-1.5">
+						<span class="text-ink-gray-6">{{ __("Live validation & stock readiness") }}</span>
+						<div class="flex items-center gap-1.5">
+							<Button v-if="!is_locked" size="sm" variant="subtle" :label="__('Run Validate')" icon-left="lucide-check-circle" @click="validate_design" />
+							<Button v-if="builder.status === 'Validated'" size="sm" variant="solid" theme="blue" :label="__('Approve')" @click="approve_design" />
+						</div>
+					</div>
+					<div v-if="!bottom_checks.length" class="p-4 text-green-700">
+						{{ __("All checks pass. No missing fields or stock shortages.") }}
+					</div>
+					<div v-else class="divide-y divide-outline-gray-1">
+						<div v-for="(chk, idx) in bottom_checks" :key="idx" class="flex items-center justify-between gap-3 px-3 py-1.5">
+							<div class="flex items-center gap-2">
+								<Badge :theme="chk.level === 'error' ? 'red' : 'amber'" size="sm" :label="chk.level === 'error' ? __('Error') : __('Warning')" />
+								<span class="text-ink-gray-9">{{ chk.message }}</span>
+							</div>
+							<Button v-if="chk.node_id" size="sm" variant="ghost" :label="__('Go to card')" @click="jump_to_node(chk.node_id)" />
+						</div>
+					</div>
+				</template>
+
+				<!-- History -->
+				<template v-else-if="bottom_tab === 'history'">
+					<div class="space-y-2 p-3">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<div class="flex flex-wrap items-center gap-2">
+								<Badge theme="gray" size="sm" :label="`Rev ${builder.version || 1}`" />
+								<span v-if="builder.previous_revision">
+									{{ __("From") }}:
+									<Button :label="builder.previous_revision" variant="ghost" size="sm" @click="on_select_builder(builder.previous_revision)" />
+								</span>
+								<span v-if="builder.approved_by">{{ __("Approved by") }} {{ builder.approved_by }}</span>
+							</div>
+							<Button v-if="builder.status === 'Generated'" size="sm" variant="subtle" icon-left="lucide-git-branch" :label="__('New Revision')" @click="create_revision" />
+						</div>
+						<div v-if="revision_changes.length" class="space-y-1">
+							<div v-for="(line, i) in revision_changes" :key="`rc-${i}`" class="rounded bg-surface-gray-1 px-2 py-1 font-mono text-[11px] text-ink-gray-8">
+								{{ line }}
+							</div>
+						</div>
+						<div v-if="version_history.length" class="divide-y divide-outline-gray-1 rounded-lg border border-outline-gray-2">
+							<div v-for="(vh, i) in version_history" :key="`vh-${i}`" class="flex items-center justify-between gap-2 px-2.5 py-1.5">
+								<span class="text-ink-gray-9">{{ vh.what }}</span>
+								<span class="text-[11px] text-ink-gray-5">{{ vh.who }} · {{ vh.when }}</span>
+							</div>
+						</div>
+						<div v-else-if="!revision_changes.length" class="text-ink-gray-5">{{ __("No saved version history yet.") }}</div>
+					</div>
+				</template>
+			</div>
+		</div>
 		<Badge
 			v-if="drag_state.active && drag_state.moved"
 			theme="blue"
