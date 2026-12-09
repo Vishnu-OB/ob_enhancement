@@ -494,6 +494,7 @@ def get_enriched_graph(builder_name):
 			"change_log": builder.change_log or "",
 			"generation_error": builder.generation_error or "",
 			"allow_shortage_override": builder.allow_shortage_override,
+			"notes": builder.notes or "",
 			"generated_bom": builder.generated_bom,
 			"cad_file": builder.cad_file or "",
 			"cad_mapping_json": builder.cad_mapping_json or "",

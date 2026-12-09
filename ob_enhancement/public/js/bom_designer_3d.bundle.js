@@ -241,6 +241,7 @@ export async function mount_bom_cad_viewer(container, { file_url, filename, on_p
 	});
 
 	const body_box = new THREE.Box3();
+	const shell_box = new THREE.Box3();
 	const lid_infos = [];
 	for (const info of mesh_infos) {
 		const is_lid = /lid|wrap[-_ ]?lid|iron[-_ ]?plate/i.test(info.name);
@@ -248,9 +249,13 @@ export async function mount_bom_cad_viewer(container, { file_url, filename, on_p
 			lid_infos.push(info);
 		} else if (!/tag/i.test(info.name)) {
 			body_box.union(info.mbox);
+			if (/tray|wrap[-_ ]?outer|shell|bottom[-_ ]?box|body/i.test(info.name)) {
+				shell_box.union(info.mbox);
+			}
 		}
 	}
 	if (body_box.isEmpty()) body_box.copy(seated_box);
+	if (shell_box.isEmpty()) shell_box.copy(body_box);
 	const body_size = body_box.getSize(new THREE.Vector3());
 	const body_center = body_box.getCenter(new THREE.Vector3());
 	const body_span = Math.max(body_size.length(), 1);
@@ -262,15 +267,64 @@ export async function mount_bom_cad_viewer(container, { file_url, filename, on_p
 	let lid_front_dir = new THREE.Vector3(0, 0, 1);
 
 	if (lid_infos.length) {
-		const hinge_world = new THREE.Vector3(body_center.x, body_box.max.y, body_box.min.z);
-		// Pick largest lid slab to measure initial open/closed hinge angle
+		const hinge_world = new THREE.Vector3(
+			shell_box.getCenter(new THREE.Vector3()).x,
+			shell_box.max.y,
+			shell_box.min.z,
+		);
+		// Pick largest lid slab and measure its exact Y-Z angle via 2D PCA so closing to 0° lies flush
 		const main_lid = [...lid_infos].sort((a, b) => b.size.lengthSq() - a.size.lengthSq())[0];
 		const dy = main_lid.center.y - hinge_world.y;
 		const dz = main_lid.center.z - hinge_world.z;
-		const slab_len = Math.max(Math.hypot(dy, dz), 1);
-		const slab_half_t = Math.min(main_lid.size.y, main_lid.size.z) * 0.4;
 		const raw_deg = THREE.MathUtils.radToDeg(Math.atan2(dy, dz));
-		initial_lid_deg = raw_deg > 10 ? Math.round(raw_deg - THREE.MathUtils.radToDeg(Math.atan2(slab_half_t, slab_len))) : 0;
+
+		let measured_deg = 0;
+		const pos_attr = main_lid.mesh.geometry?.attributes?.position;
+		if (raw_deg > 10 && pos_attr && pos_attr.count > 2) {
+			main_lid.mesh.updateWorldMatrix(true, false);
+			const v = new THREE.Vector3();
+			let my = 0;
+			let mz = 0;
+			const pts = [];
+			for (let i = 0; i < pos_attr.count; i++) {
+				v.fromBufferAttribute(pos_attr, i).applyMatrix4(main_lid.mesh.matrixWorld);
+				my += v.y;
+				mz += v.z;
+				pts.push([v.y, v.z]);
+			}
+			my /= pts.length;
+			mz /= pts.length;
+			let szz = 0;
+			let syy = 0;
+			let syz = 0;
+			for (const [py, pz] of pts) {
+				const dyy = py - my;
+				const dzz = pz - mz;
+				szz += dzz * dzz;
+				syy += dyy * dyy;
+				syz += dyy * dzz;
+			}
+			const trace = szz + syy;
+			const disc = Math.hypot(szz - syy, 2 * syz);
+			const l1 = (trace + disc) * 0.5;
+			const l2 = Math.max((trace - disc) * 0.5, 1e-6);
+			if (l1 / l2 > 4) {
+				const ang = 0.5 * Math.atan2(2 * syz, szz - syy);
+				let ez = Math.cos(ang);
+				let ey = Math.sin(ang);
+				if (ez * dz + ey * dy < 0) {
+					ez = -ez;
+					ey = -ey;
+				}
+				measured_deg = THREE.MathUtils.radToDeg(Math.atan2(ey, ez));
+			}
+		}
+		if (measured_deg <= 10 && raw_deg > 10) {
+			const slab_len = Math.max(Math.hypot(dy, dz), 1);
+			const slab_half_t = Math.min(main_lid.size.y, main_lid.size.z) * 0.4;
+			measured_deg = raw_deg - THREE.MathUtils.radToDeg(Math.atan2(slab_half_t, slab_len));
+		}
+		initial_lid_deg = measured_deg > 10 ? Number(measured_deg.toFixed(2)) : 0;
 
 		const init_rad = THREE.MathUtils.degToRad(-initial_lid_deg);
 		lid_up_dir = new THREE.Vector3(0, 1, 0).applyAxisAngle(new THREE.Vector3(1, 0, 0), init_rad).normalize();

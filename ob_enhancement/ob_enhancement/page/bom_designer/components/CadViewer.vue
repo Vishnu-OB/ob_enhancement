@@ -12,7 +12,7 @@ const props = defineProps({
 	isLocked: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(["select-node", "update:viewMode", "cad-updated"]);
+const emit = defineEmits(["select-node", "update:viewMode", "cad-updated", "parts-resolved"]);
 
 const frappe = window.frappe;
 const __ = window.__;
@@ -354,7 +354,7 @@ async function load_cad_file(url) {
 		parts.value = inst.parts || [];
 		has_lid.value = Boolean(inst.has_lid);
 		if (inst.has_lid && typeof inst.initial_lid_deg === "number") {
-			lid_deg.value = inst.initial_lid_deg;
+			lid_deg.value = Math.round(inst.initial_lid_deg);
 		}
 		sync_viewer();
 	} catch (err) {
@@ -391,6 +391,12 @@ watch(
 	(m) => {
 		if (m === "3d") parts_tree_open.value = true;
 	},
+);
+
+watch(
+	resolved_parts,
+	(val) => emit("parts-resolved", val),
+	{ immediate: true },
 );
 
 watch(
