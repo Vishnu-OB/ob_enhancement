@@ -495,6 +495,8 @@ def get_enriched_graph(builder_name):
 			"generation_error": builder.generation_error or "",
 			"allow_shortage_override": builder.allow_shortage_override,
 			"generated_bom": builder.generated_bom,
+			"cad_file": builder.cad_file or "",
+			"cad_mapping_json": builder.cad_mapping_json or "",
 			**{f: builder.get(f) for f in BOM_SETTING_FIELDS},
 		},
 		"nodes": enriched_nodes,
@@ -629,6 +631,8 @@ def save_builder_nodes(builder_name, nodes, builder_fields=None):
 			"set_rate_of_sub_assembly_item_based_on_bom",
 			"allow_shortage_override",
 			"notes",
+			"cad_file",
+			"cad_mapping_json",
 			*BOM_SETTING_FIELDS,
 		)
 		for k in allowed_builder_fields:
@@ -762,6 +766,8 @@ def create_revision(builder_name):
 		"allow_shortage_override",
 		"generated_bom",
 		"notes",
+		"cad_file",
+		"cad_mapping_json",
 		*BOM_SETTING_FIELDS,
 	):
 		rev.set(field, source.get(field))
@@ -1519,3 +1525,20 @@ def get_item_stock_details(
 		}
 	)
 	return metrics
+
+
+@frappe.whitelist()
+def update_cad_settings(builder_name, cad_file=None, cad_mapping_json=None):
+	"""Persist uploaded 3D model URL and BOM-node part mapping on BOM Builder."""
+	builder = frappe.get_doc("BOM Builder", builder_name)
+	frappe.has_permission("BOM Builder", "write", doc=builder, throw=True)
+	if builder.status in LOCKED_STATUSES:
+		frappe.throw(_("BOM Builder {0} is locked in {1} status.").format(builder.name, builder.status))
+	if cad_file is not None:
+		builder.cad_file = cad_file or ""
+	if cad_mapping_json is not None:
+		builder.cad_mapping_json = (
+			cad_mapping_json if isinstance(cad_mapping_json, str) else json.dumps(cad_mapping_json)
+		)
+	builder.save()
+	return {"cad_file": builder.cad_file or "", "cad_mapping_json": builder.cad_mapping_json or ""}

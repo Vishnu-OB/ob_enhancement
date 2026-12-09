@@ -43,6 +43,8 @@
   "change_log",
   "generation_error",
   "notes",
+  "cad_file",
+  "cad_mapping_json",
   "section_break_nodes",
   "nodes"
  ],
@@ -298,6 +300,17 @@
    "label": "Notes"
   },
   {
+   "fieldname": "cad_file",
+   "fieldtype": "Attach",
+   "label": "3D Model File"
+  },
+  {
+   "fieldname": "cad_mapping_json",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "3D Part Mapping JSON"
+  },
+  {
    "fieldname": "section_break_nodes",
    "fieldtype": "Section Break",
    "label": "BOM Nodes"
@@ -311,7 +324,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-08 13:20:00.000000",
+ "modified": "2026-12-09 10:30:00.000000",
  "modified_by": "Administrator",
  "module": "Ob Enhancement",
  "name": "BOM Builder",

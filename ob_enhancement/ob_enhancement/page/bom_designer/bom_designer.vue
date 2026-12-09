@@ -4,6 +4,7 @@ import { Avatar, Badge, Button, Checkbox, Divider, Dropdown, FormControl, FormLa
 import ChartCanvas from "./components/ChartCanvas.vue";
 import BomTreeNode from "./components/BomTreeNode.vue";
 import LinkField from "./components/LinkField.vue";
+import CadViewer from "./components/CadViewer.vue";
 
 const props = defineProps({
 	route: { type: Array, default: () => [] },
@@ -27,6 +28,7 @@ const selected_id = ref(null);
 const expanded = reactive(new Set());
 const ops_expanded = reactive(new Set());
 const layout = ref("columns");
+const cad_view_mode = ref("tree");
 const dirty = ref(false);
 const gen_progress = ref(null);
 const bottom_open = ref(false);
@@ -77,6 +79,12 @@ let node_seq = 1;
 const LAYOUTS = [
 	{ value: "columns", label: __("Left to right"), icon: "lucide-columns-3" },
 	{ value: "tree", label: __("Top to bottom"), icon: "lucide-network" },
+];
+
+const CAD_MODES = [
+	{ value: "tree", label: __("Tree"), icon: "lucide-network" },
+	{ value: "split", label: __("3D"), icon: "lucide-columns-2" },
+	{ value: "3d", label: __("Full 3D"), icon: "lucide-maximize-2" },
 ];
 
 const SECONDARY_TYPES = ["Co-Product", "By-Product", "Scrap", "Additional Finished Good"];
@@ -543,9 +551,16 @@ async function load_builder(name) {
 	if (switched || !selected_id.value || !nodes_by_id.value[selected_id.value]) {
 		selected_id.value = root_node.value?.node_id || null;
 	}
+	if (switched) cad_view_mode.value = builder.value?.cad_file ? "split" : "tree";
 	load_version_history(name);
 	await nextTick();
 	layout.value === "columns" ? canvas.value?.show_left?.() : canvas.value?.show_top?.();
+}
+
+function on_cad_updated(res) {
+	if (!builder.value || !res) return;
+	builder.value.cad_file = res.cad_file || "";
+	builder.value.cad_mapping_json = res.cad_mapping_json || "";
 }
 
 async function on_select_builder(name) {
@@ -959,6 +974,8 @@ async function save_design() {
 		inspection_required: b.inspection_required ? 1 : 0,
 		quality_inspection_template: b.quality_inspection_template || "",
 		show_in_website: b.show_in_website ? 1 : 0,
+		cad_file: b.cad_file || "",
+		cad_mapping_json: b.cad_mapping_json || "",
 	};
 	const res = await frappe.xcall(`${API}.save_builder_nodes`, {
 		builder_name: builder_name.value,
@@ -1330,6 +1347,14 @@ onBeforeUnmount(() => {
 			<div class="flex flex-wrap items-center gap-2">
 				<Button
 					v-if="builder"
+					:label="cad_view_mode === 'tree' ? __('3D View') : __('Hide 3D')"
+					icon-left="lucide-box"
+					:variant="cad_view_mode === 'tree' ? 'ghost' : 'subtle'"
+					size="sm"
+					@click="cad_view_mode = cad_view_mode === 'tree' ? 'split' : 'tree'"
+				/>
+				<Button
+					v-if="builder"
 					:label="top_strip_open ? __('Hide Summary') : __('Show Summary')"
 					:icon-left="top_strip_open ? 'lucide-chevron-up' : 'lucide-chevron-down'"
 					variant="ghost"
@@ -1567,47 +1592,64 @@ onBeforeUnmount(() => {
 				</div>
 			</div>
 
-			<!-- Center: HRMS ChartCanvas Workspace -->
-			<div class="relative min-w-0 flex-1">
-				<ChartCanvas
-					v-if="root_node"
-					ref="canvas"
-					@deselect="selected_id = null"
-				>
-					<template #panel>
-						<Select
-							:modelValue="builder_name || ''"
-							:options="builder_options"
-							:placeholder="__('Find a BOM Builder...')"
-							class="w-64"
-							@pointerdown.stop
-							@update:modelValue="(v) => v && on_select_builder(v)"
-						/>
-					</template>
+			<!-- Center: ChartCanvas + Split 3D CAD Workspace -->
+			<div class="relative flex min-w-0 flex-1">
+				<div v-show="cad_view_mode !== '3d'" class="relative min-w-0 flex-1">
+					<ChartCanvas
+						v-if="root_node"
+						ref="canvas"
+						@deselect="selected_id = null"
+					>
+						<template #panel>
+							<div class="flex flex-wrap items-center gap-2" @pointerdown.stop>
+								<Select
+									:modelValue="builder_name || ''"
+									:options="builder_options"
+									:placeholder="__('Find a BOM Builder...')"
+									class="w-64"
+									@update:modelValue="(v) => v && on_select_builder(v)"
+								/>
+								<TabButtons v-if="builder" v-model="cad_view_mode" :options="CAD_MODES" />
+							</div>
+						</template>
 
-					<BomTreeNode :id="root_node.node_id" />
+						<BomTreeNode :id="root_node.node_id" />
 
-					<template #actions>
-						<Divider orientation="vertical" class="mx-1 !h-4" />
-						<Tooltip :text="all_expanded ? __('Collapse all') : __('Expand all')">
-							<Button
-								variant="ghost"
-								:icon="all_expanded ? 'lucide-fold-vertical' : 'lucide-unfold-vertical'"
-								:label="all_expanded ? __('Collapse all') : __('Expand all')"
-								@click="toggle_expand_all"
-							/>
-						</Tooltip>
-						<Divider orientation="vertical" class="mx-1 !h-4" />
-						<Tooltip :text="__('Layout')">
-							<TabButtons v-model="layout" :options="LAYOUTS" />
-						</Tooltip>
-					</template>
-				</ChartCanvas>
+						<template #actions>
+							<Divider orientation="vertical" class="mx-1 !h-4" />
+							<Tooltip :text="all_expanded ? __('Collapse all') : __('Expand all')">
+								<Button
+									variant="ghost"
+									:icon="all_expanded ? 'lucide-fold-vertical' : 'lucide-unfold-vertical'"
+									:label="all_expanded ? __('Collapse all') : __('Expand all')"
+									@click="toggle_expand_all"
+								/>
+							</Tooltip>
+							<Divider orientation="vertical" class="mx-1 !h-4" />
+							<Tooltip :text="__('Layout')">
+								<TabButtons v-model="layout" :options="LAYOUTS" />
+							</Tooltip>
+						</template>
+					</ChartCanvas>
 
-				<div v-else class="flex h-full flex-col items-center justify-center gap-3 text-sm text-ink-gray-5">
-					<div>{{ __("Select an existing BOM Builder or create a new design.") }}</div>
-					<Button :label="__('Create BOM Design')" variant="solid" @click="open_new_dialog" />
+					<div v-else class="flex h-full flex-col items-center justify-center gap-3 text-sm text-ink-gray-5">
+						<div>{{ __("Select an existing BOM Builder or create a new design.") }}</div>
+						<Button :label="__('Create BOM Design')" variant="solid" @click="open_new_dialog" />
+					</div>
 				</div>
+
+				<CadViewer
+					v-if="cad_view_mode !== 'tree' && builder"
+					:builder="builder"
+					:nodes="nodes"
+					:nodes-by-id="nodes_by_id"
+					:children-map="children_map"
+					:selected-id="selected_id"
+					v-model:view-mode="cad_view_mode"
+					:is-locked="is_locked"
+					@select-node="jump_to_node"
+					@cad-updated="on_cad_updated"
+				/>
 			</div>
 
 			<!-- Right Collapsed Button -->
