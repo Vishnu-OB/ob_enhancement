@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { Badge, Button, Dialog, Divider, FormLabel, ItemListRow, Select, Switch, TabButtons, TextInput, Tooltip } from "frappe-ui";
+import { Badge, Button, Dialog, Divider, Dropdown, FormLabel, ItemListRow, Select, Switch, TabButtons, TextInput, Tooltip } from "frappe-ui";
 
 const props = defineProps({
 	builder: { type: Object, default: null },
@@ -25,7 +25,14 @@ const parts = ref([]);
 
 const parts_tree_open = ref(false);
 const part_search = ref("");
-const card_open = ref(true);
+const card_open = ref(typeof window === "undefined" ? true : window.innerWidth >= 768);
+const viewport_w = ref(typeof window === "undefined" ? 1280 : window.innerWidth);
+const is_mobile = computed(() => viewport_w.value < 768);
+const mobile_controls_open = ref(false);
+
+function on_win_resize() {
+	if (typeof window !== "undefined") viewport_w.value = window.innerWidth;
+}
 
 const explode = ref(30);
 const lid_deg = ref(112);
@@ -485,6 +492,35 @@ function take_screenshot() {
 	viewer?.screenshot(`${props.builder?.name || "bom"}_3d.png`);
 }
 
+const mobile_tools_menu = computed(() => [
+	{
+		group: __("Camera View"),
+		options: [
+			{ label: __("ISO View"), icon: active_view.value === "iso" ? "lucide-check" : "lucide-compass", onClick: () => set_view("iso") },
+			{ label: __("Front View"), icon: active_view.value === "front" ? "lucide-check" : "lucide-compass", onClick: () => set_view("front") },
+			{ label: __("Top View"), icon: active_view.value === "top" ? "lucide-check" : "lucide-compass", onClick: () => set_view("top") },
+			{ label: __("Right View"), icon: active_view.value === "right" ? "lucide-check" : "lucide-compass", onClick: () => set_view("right") },
+		],
+	},
+	{
+		group: __("Display Style"),
+		options: [
+			{ label: __("Shaded"), icon: shade_mode.value === "shaded" ? "lucide-check" : "lucide-box", onClick: () => (shade_mode.value = "shaded") },
+			{ label: __("X-Ray"), icon: shade_mode.value === "xray" ? "lucide-check" : "lucide-scan-eye", onClick: () => (shade_mode.value = "xray") },
+			{ label: __("Wireframe"), icon: shade_mode.value === "wire" ? "lucide-check" : "lucide-grid-3x3", onClick: () => (shade_mode.value = "wire") },
+		],
+	},
+	{
+		group: __("Tools"),
+		options: [
+			{ label: section_cut.value ? __("Disable Section Cut") : __("Section Cut"), icon: section_cut.value ? "lucide-check" : "lucide-square-split-horizontal", onClick: () => (section_cut.value = !section_cut.value) },
+			{ label: show_labels.value ? __("Hide Part Labels") : __("Part Labels"), icon: show_labels.value ? "lucide-check" : "lucide-tag", onClick: () => (show_labels.value = !show_labels.value) },
+			{ label: show_dims.value ? __("Hide Bounding Box") : __("Bounding Box"), icon: show_dims.value ? "lucide-check" : "lucide-ruler", onClick: () => (show_dims.value = !show_dims.value) },
+			{ label: __("Save Image"), icon: "lucide-camera", onClick: take_screenshot },
+		],
+	},
+]);
+
 watch(
 	[() => props.builder?.cad_file, viewport_el],
 	([url]) => nextTick(() => load_cad_file(url)),
@@ -494,7 +530,8 @@ watch(
 watch(
 	() => props.viewMode,
 	(m) => {
-		if (m === "3d") parts_tree_open.value = true;
+		if (m === "3d" && !is_mobile.value) parts_tree_open.value = true;
+		else if (is_mobile.value) parts_tree_open.value = false;
 	},
 );
 
@@ -510,20 +547,30 @@ watch(
 );
 
 onMounted(() => {
-	if (props.viewMode === "3d") parts_tree_open.value = true;
+	on_win_resize();
+	window.addEventListener("resize", on_win_resize);
+	if (is_mobile.value) {
+		card_open.value = false;
+		parts_tree_open.value = false;
+	} else if (props.viewMode === "3d") {
+		parts_tree_open.value = true;
+	}
 });
 
-onBeforeUnmount(() => destroy_viewer());
+onBeforeUnmount(() => {
+	window.removeEventListener("resize", on_win_resize);
+	destroy_viewer();
+});
 </script>
 
 <template>
 	<aside
-		class="flex min-h-0 min-w-0 flex-col self-stretch overflow-hidden border-s border-outline-gray-2"
-		:class="viewMode === '3d' ? 'w-full' : 'w-[42%] min-w-[360px]'"
+		class="flex min-h-0 min-w-0 flex-col self-stretch overflow-hidden border-outline-gray-2"
+		:class="viewMode === '3d' ? 'flex-1 w-full' : 'h-[52%] min-h-[240px] w-full border-t md:h-auto md:w-[42%] md:min-w-[360px] md:border-s md:border-t-0'"
 		style="background-color: #ffffff; opacity: 1;"
 	>
 		<!-- 3D Pane Header (frappe-ui only) -->
-		<div class="flex shrink-0 items-center gap-2 border-b border-outline-gray-2 px-3 py-2" style="background-color: #ffffff; opacity: 1;">
+		<div class="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-outline-gray-2 px-2.5 py-2 sm:flex-nowrap sm:gap-2 sm:px-3" style="background-color: #ffffff; opacity: 1;">
 			<Button icon="lucide-box" variant="subtle" size="sm" class="!pointer-events-none !size-7 !p-0" />
 			<div class="min-w-0 flex-1">
 				<div class="truncate text-xs font-semibold text-ink-gray-9">{{ __("3D Model") }}</div>
@@ -559,7 +606,7 @@ onBeforeUnmount(() => destroy_viewer());
 			<!-- Left Parts Tree Drawer -->
 			<div
 				v-if="parts_tree_open"
-				class="flex w-64 shrink-0 flex-col border-e border-outline-gray-2"
+				class="absolute inset-y-0 start-0 z-20 flex w-64 max-w-[85vw] shrink-0 flex-col border-e border-outline-gray-2 shadow-lg md:static md:z-auto md:shadow-none"
 				style="background-color: #ffffff; opacity: 1;"
 			>
 				<div class="space-y-1.5 border-b border-outline-gray-1 p-2">
@@ -639,7 +686,7 @@ onBeforeUnmount(() => destroy_viewer());
 			</div>
 
 			<!-- 3D Viewport Area -->
-			<div class="relative min-h-0 flex-1 overflow-hidden" style="background-color: #f8f8f8; opacity: 1;">
+			<div class="relative flex min-h-0 flex-1 flex-col overflow-hidden" style="background-color: #f8f8f8; opacity: 1;">
 				<!-- Empty State / Prompt User to Upload -->
 				<div v-if="!builder?.cad_file" class="grid h-full place-items-center p-6 text-center">
 					<div class="max-w-xs space-y-3 rounded-5 border border-outline-gray-2 p-5 shadow-sm" style="background-color: #ffffff; opacity: 1;">
@@ -654,139 +701,203 @@ onBeforeUnmount(() => destroy_viewer());
 
 				<!-- Active WebGL 3D Scene (ERPNext ModelViewer + Three.js) -->
 				<template v-else>
+					<!-- Mobile Selection Strip (in-flow above 3D canvas so zero card covers the model) -->
 					<div
-						ref="viewport_el"
-						class="absolute inset-0 h-full w-full cursor-grab active:cursor-grabbing"
-						style="width: 100%; height: 100%;"
-					/>
-
-					<div
-						v-if="loading"
-						class="absolute inset-0 z-20 grid place-items-center text-xs text-ink-gray-6"
-						style="background-color: rgba(248, 248, 248, 0.88);"
-					>
-						{{ __("Loading 3D model...") }}
-					</div>
-
-					<div v-else-if="load_error" class="absolute inset-0 z-20 grid place-items-center p-6 text-center">
-						<div class="max-w-xs space-y-2 rounded-5 border border-outline-gray-2 p-4 shadow-sm" style="background-color: #ffffff; opacity: 1;">
-							<div class="text-xs font-semibold text-red-600">{{ load_error }}</div>
-							<Button :label="__('Upload Another File')" size="sm" @click="open_cad_uploader" />
-						</div>
-					</div>
-
-					<!-- Floating Top-Left Selection Info Overlay Card -->
-					<div
-						class="absolute start-3 top-3 z-10 w-64 max-w-[calc(100%-64px)] rounded-5 border border-outline-gray-2 shadow-md"
+						class="shrink-0 border-b border-outline-gray-1 px-2.5 py-1.5 md:hidden"
 						style="background-color: #ffffff; opacity: 1;"
 					>
-						<div class="flex cursor-pointer items-center gap-2 px-3 py-2" @click="card_open = !card_open">
+						<div class="flex cursor-pointer items-center gap-1.5" @click="card_open = !card_open">
 							<span v-if="!active_parts_summary.is_whole && active_parts_summary.parts.length" class="size-2 shrink-0 rounded-full bg-blue-600" />
 							<span class="min-w-0 flex-1 truncate text-xs font-semibold text-ink-gray-9">{{ active_parts_summary.title }}</span>
 							<span class="shrink-0 text-[11px] text-ink-gray-5">{{ active_parts_summary.parts.length }} {{ __("parts") }}</span>
-							<Button :icon="card_open ? 'lucide-chevron-down' : 'lucide-chevron-right'" variant="ghost" size="sm" class="!size-5 !p-0" />
+							<Button :icon="card_open ? 'lucide-chevron-up' : 'lucide-chevron-down'" variant="ghost" size="sm" class="!size-5 !p-0" />
 						</div>
-						<template v-if="card_open">
-							<Divider />
-							<div class="space-y-1.5 px-3 py-2 text-[11px]">
-								<div v-if="active_parts_summary.node_type" class="flex justify-between">
-									<span class="text-ink-gray-5">{{ __("Selected Node") }}</span>
-									<Badge theme="gray" size="sm" :label="active_parts_summary.node_type" />
-								</div>
-								<div class="flex justify-between">
-									<span class="text-ink-gray-5">{{ __("Matched 3D Parts") }}</span>
-									<span class="font-medium text-ink-gray-9">{{ active_parts_summary.size_text }}</span>
-								</div>
-								<div v-if="active_parts_summary.parts.length" class="flex flex-wrap gap-1 pt-1">
-									<Badge
-										v-for="ap in active_parts_summary.parts.slice(0, 4)"
-										:key="ap.id"
-										theme="blue"
-										variant="subtle"
-										size="sm"
-										:label="ap.name"
-									/>
-								</div>
-								<div v-else class="text-ink-gray-5">
-									{{ __("No 3D mesh parts linked to this selection yet. Open Parts List to link a part.") }}
-								</div>
+						<div v-if="card_open" class="mt-1.5 space-y-1 border-t border-outline-gray-1 pt-1.5 text-[11px]">
+							<div class="flex items-center justify-between text-ink-gray-6">
+								<span>{{ active_parts_summary.node_type || __("Model") }}</span>
+								<span class="font-medium text-ink-gray-9">{{ active_parts_summary.size_text }}</span>
 							</div>
-						</template>
-					</div>
-
-					<!-- Right View & Tool Rail -->
-					<div class="absolute end-3 top-3 z-10 flex flex-col gap-1.5">
-						<div class="flex flex-col rounded-4 border border-outline-gray-2 p-1 shadow-sm" style="background-color: #ffffff; opacity: 1;">
-							<Button
-								v-for="v in [
-									{ id: 'iso', label: 'ISO' },
-									{ id: 'front', label: 'F' },
-									{ id: 'top', label: 'T' },
-									{ id: 'right', label: 'R' },
-								]"
-								:key="v.id"
-								:label="v.label"
-								:variant="active_view === v.id ? 'solid' : 'ghost'"
-								size="sm"
-								class="!size-7 !p-0 text-[10px]"
-								@click="set_view(v.id)"
-							/>
-						</div>
-
-						<div class="flex flex-col rounded-4 border border-outline-gray-2 p-1 shadow-sm" style="background-color: #ffffff; opacity: 1;">
-							<Tooltip :text="__('Shaded')">
-								<Button icon="lucide-box" :variant="shade_mode === 'shaded' ? 'solid' : 'ghost'" size="sm" class="!size-7 !p-0" @click="shade_mode = 'shaded'" />
-							</Tooltip>
-							<Tooltip :text="__('X-Ray')">
-								<Button icon="lucide-scan-eye" :variant="shade_mode === 'xray' ? 'solid' : 'ghost'" size="sm" class="!size-7 !p-0" @click="shade_mode = 'xray'" />
-							</Tooltip>
-							<Tooltip :text="__('Wireframe')">
-								<Button icon="lucide-grid-3x3" :variant="shade_mode === 'wire' ? 'solid' : 'ghost'" size="sm" class="!size-7 !p-0" @click="shade_mode = 'wire'" />
-							</Tooltip>
-						</div>
-
-						<div class="flex flex-col rounded-4 border border-outline-gray-2 p-1 shadow-sm" style="background-color: #ffffff; opacity: 1;">
-							<Tooltip :text="__('Section Cut')">
-								<Button icon="lucide-square-split-horizontal" :variant="section_cut ? 'solid' : 'ghost'" size="sm" class="!size-7 !p-0" @click="section_cut = !section_cut" />
-							</Tooltip>
-							<Tooltip :text="__('Part Labels')">
-								<Button icon="lucide-tag" :variant="show_labels ? 'solid' : 'ghost'" size="sm" class="!size-7 !p-0" @click="show_labels = !show_labels" />
-							</Tooltip>
-							<Tooltip :text="__('Bounding Box')">
-								<Button icon="lucide-ruler" :variant="show_dims ? 'solid' : 'ghost'" size="sm" class="!size-7 !p-0" @click="show_dims = !show_dims" />
-							</Tooltip>
-						</div>
-
-						<div class="flex flex-col rounded-4 border border-outline-gray-2 p-1 shadow-sm" style="background-color: #ffffff; opacity: 1;">
-							<Tooltip :text="__('Save Image')">
-								<Button icon="lucide-camera" variant="ghost" size="sm" class="!size-7 !p-0" @click="take_screenshot" />
-							</Tooltip>
-							<Tooltip :text="__('Reset View')">
-								<Button icon="lucide-rotate-ccw" variant="ghost" size="sm" class="!size-7 !p-0" @click="reset_view" />
-							</Tooltip>
+							<div v-if="active_parts_summary.parts.length" class="flex flex-wrap gap-1">
+								<Badge v-for="ap in active_parts_summary.parts.slice(0, 4)" :key="ap.id" theme="blue" variant="subtle" size="sm" :label="ap.name" />
+							</div>
 						</div>
 					</div>
 
-					<!-- Bottom Explode, Lid & Fade Bar -->
+					<div class="relative min-h-0 flex-1 overflow-hidden">
+						<div
+							ref="viewport_el"
+							class="absolute inset-0 h-full w-full cursor-grab active:cursor-grabbing"
+							style="width: 100%; height: 100%;"
+						/>
+
+						<div
+							v-if="loading"
+							class="absolute inset-0 z-20 grid place-items-center text-xs text-ink-gray-6"
+							style="background-color: rgba(248, 248, 248, 0.88);"
+						>
+							{{ __("Loading 3D model...") }}
+						</div>
+
+						<div v-else-if="load_error" class="absolute inset-0 z-20 grid place-items-center p-6 text-center">
+							<div class="max-w-xs space-y-2 rounded-5 border border-outline-gray-2 p-4 shadow-sm" style="background-color: #ffffff; opacity: 1;">
+								<div class="text-xs font-semibold text-red-600">{{ load_error }}</div>
+								<Button :label="__('Upload Another File')" size="sm" @click="open_cad_uploader" />
+							</div>
+						</div>
+
+						<!-- Desktop Floating Top-Left Selection Info Overlay Card -->
+						<div
+							class="absolute start-3 top-3 z-10 hidden w-64 max-w-[calc(100%-64px)] rounded-5 border border-outline-gray-2 shadow-md md:block"
+							style="background-color: #ffffff; opacity: 1;"
+						>
+							<div class="flex cursor-pointer items-center gap-2 px-3 py-2" @click="card_open = !card_open">
+								<span v-if="!active_parts_summary.is_whole && active_parts_summary.parts.length" class="size-2 shrink-0 rounded-full bg-blue-600" />
+								<span class="min-w-0 flex-1 truncate text-xs font-semibold text-ink-gray-9">{{ active_parts_summary.title }}</span>
+								<span class="shrink-0 text-[11px] text-ink-gray-5">{{ active_parts_summary.parts.length }} {{ __("parts") }}</span>
+								<Button :icon="card_open ? 'lucide-chevron-down' : 'lucide-chevron-right'" variant="ghost" size="sm" class="!size-5 !p-0" />
+							</div>
+							<template v-if="card_open">
+								<Divider />
+								<div class="space-y-1.5 px-3 py-2 text-[11px]">
+									<div v-if="active_parts_summary.node_type" class="flex justify-between">
+										<span class="text-ink-gray-5">{{ __("Selected Node") }}</span>
+										<Badge theme="gray" size="sm" :label="active_parts_summary.node_type" />
+									</div>
+									<div class="flex justify-between">
+										<span class="text-ink-gray-5">{{ __("Matched 3D Parts") }}</span>
+										<span class="font-medium text-ink-gray-9">{{ active_parts_summary.size_text }}</span>
+									</div>
+									<div v-if="active_parts_summary.parts.length" class="flex flex-wrap gap-1 pt-1">
+										<Badge
+											v-for="ap in active_parts_summary.parts.slice(0, 4)"
+											:key="ap.id"
+											theme="blue"
+											variant="subtle"
+											size="sm"
+											:label="ap.name"
+										/>
+									</div>
+									<div v-else class="text-ink-gray-5">
+										{{ __("No 3D mesh parts linked to this selection yet. Open Parts List to link a part.") }}
+									</div>
+								</div>
+							</template>
+						</div>
+
+						<!-- Mobile Compact Top-Right Tool Menu (leaves 3D model unobstructed) -->
+						<div
+							class="absolute end-2 top-2 z-10 flex items-center gap-1 rounded-4 border border-outline-gray-2 p-0.5 shadow-sm md:hidden"
+							style="background-color: #ffffff; opacity: 1;"
+						>
+							<Button icon="lucide-rotate-ccw" variant="ghost" size="sm" class="!size-7 !p-0" :title="__('Reset View')" @click="reset_view" />
+							<Dropdown :options="mobile_tools_menu" align="end">
+								<Button icon="lucide-sliders-horizontal" variant="ghost" size="sm" class="!size-7 !p-0" :title="__('3D View Controls')" />
+							</Dropdown>
+						</div>
+
+						<!-- Desktop Right View & Tool Rail -->
+						<div class="absolute end-3 top-3 z-10 hidden flex-col gap-1.5 md:flex">
+							<div class="flex flex-col rounded-4 border border-outline-gray-2 p-1 shadow-sm" style="background-color: #ffffff; opacity: 1;">
+								<Button
+									v-for="v in [
+										{ id: 'iso', label: 'ISO' },
+										{ id: 'front', label: 'F' },
+										{ id: 'top', label: 'T' },
+										{ id: 'right', label: 'R' },
+									]"
+									:key="v.id"
+									:label="v.label"
+									:variant="active_view === v.id ? 'solid' : 'ghost'"
+									size="sm"
+									class="!size-7 !p-0 text-[10px]"
+									@click="set_view(v.id)"
+								/>
+							</div>
+
+							<div class="flex flex-col rounded-4 border border-outline-gray-2 p-1 shadow-sm" style="background-color: #ffffff; opacity: 1;">
+								<Tooltip :text="__('Shaded')">
+									<Button icon="lucide-box" :variant="shade_mode === 'shaded' ? 'solid' : 'ghost'" size="sm" class="!size-7 !p-0" @click="shade_mode = 'shaded'" />
+								</Tooltip>
+								<Tooltip :text="__('X-Ray')">
+									<Button icon="lucide-scan-eye" :variant="shade_mode === 'xray' ? 'solid' : 'ghost'" size="sm" class="!size-7 !p-0" @click="shade_mode = 'xray'" />
+								</Tooltip>
+								<Tooltip :text="__('Wireframe')">
+									<Button icon="lucide-grid-3x3" :variant="shade_mode === 'wire' ? 'solid' : 'ghost'" size="sm" class="!size-7 !p-0" @click="shade_mode = 'wire'" />
+								</Tooltip>
+							</div>
+
+							<div class="flex flex-col rounded-4 border border-outline-gray-2 p-1 shadow-sm" style="background-color: #ffffff; opacity: 1;">
+								<Tooltip :text="__('Section Cut')">
+									<Button icon="lucide-square-split-horizontal" :variant="section_cut ? 'solid' : 'ghost'" size="sm" class="!size-7 !p-0" @click="section_cut = !section_cut" />
+								</Tooltip>
+								<Tooltip :text="__('Part Labels')">
+									<Button icon="lucide-tag" :variant="show_labels ? 'solid' : 'ghost'" size="sm" class="!size-7 !p-0" @click="show_labels = !show_labels" />
+								</Tooltip>
+								<Tooltip :text="__('Bounding Box')">
+									<Button icon="lucide-ruler" :variant="show_dims ? 'solid' : 'ghost'" size="sm" class="!size-7 !p-0" @click="show_dims = !show_dims" />
+								</Tooltip>
+							</div>
+
+							<div class="flex flex-col rounded-4 border border-outline-gray-2 p-1 shadow-sm" style="background-color: #ffffff; opacity: 1;">
+								<Tooltip :text="__('Save Image')">
+									<Button icon="lucide-camera" variant="ghost" size="sm" class="!size-7 !p-0" @click="take_screenshot" />
+								</Tooltip>
+								<Tooltip :text="__('Reset View')">
+									<Button icon="lucide-rotate-ccw" variant="ghost" size="sm" class="!size-7 !p-0" @click="reset_view" />
+								</Tooltip>
+							</div>
+						</div>
+
+						<!-- Desktop Bottom Explode, Lid & Fade Bar -->
+						<div
+							class="absolute bottom-3 start-3 z-10 hidden max-w-[calc(100%-64px)] flex-wrap items-center gap-3 rounded-4 border border-outline-gray-2 px-3 py-1.5 text-xs shadow-sm md:flex"
+							style="background-color: #ffffff; opacity: 1;"
+						>
+							<label class="flex items-center gap-2 text-ink-gray-7">
+								<span class="text-[11px] font-medium">{{ __("Explode") }}</span>
+								<input v-model.number="explode" type="range" min="0" max="100" class="w-24 accent-ink-gray-9" />
+								<span class="w-8 text-[11px] text-ink-gray-5">{{ explode }}%</span>
+							</label>
+							<template v-if="has_lid">
+								<Divider orientation="vertical" class="!h-4" />
+								<label class="flex items-center gap-2 text-ink-gray-7">
+									<span class="text-[11px] font-medium">{{ __("Lid") }}</span>
+									<input v-model.number="lid_deg" type="range" min="0" max="135" class="w-20 accent-ink-gray-9" />
+									<span class="w-8 text-[11px] text-ink-gray-5">{{ lid_deg }}°</span>
+								</label>
+							</template>
+							<Divider orientation="vertical" class="!h-4" />
+							<Switch v-model="fade_others" :label="__('Fade others')" />
+						</div>
+					</div>
+
+					<!-- Mobile In-Flow Footer Controls (never covers the 3D model) -->
 					<div
-						class="absolute bottom-3 start-3 z-10 flex max-w-[calc(100%-64px)] flex-wrap items-center gap-3 rounded-4 border border-outline-gray-2 px-3 py-1.5 text-xs shadow-sm"
+						class="shrink-0 border-t border-outline-gray-1 px-2.5 py-1.5 text-xs md:hidden"
 						style="background-color: #ffffff; opacity: 1;"
 					>
-						<label class="flex items-center gap-2 text-ink-gray-7">
-							<span class="text-[11px] font-medium">{{ __("Explode") }}</span>
-							<input v-model.number="explode" type="range" min="0" max="100" class="w-24 accent-ink-gray-9" />
-							<span class="w-8 text-[11px] text-ink-gray-5">{{ explode }}%</span>
-						</label>
-						<template v-if="has_lid">
-							<Divider orientation="vertical" class="!h-4" />
-							<label class="flex items-center gap-2 text-ink-gray-7">
-								<span class="text-[11px] font-medium">{{ __("Lid") }}</span>
-								<input v-model.number="lid_deg" type="range" min="0" max="135" class="w-20 accent-ink-gray-9" />
-								<span class="w-8 text-[11px] text-ink-gray-5">{{ lid_deg }}°</span>
+						<div class="flex items-center justify-between gap-2">
+							<Button
+								size="sm"
+								variant="ghost"
+								icon-left="lucide-sliders"
+								:label="has_lid ? `${__('Explode')} ${explode}% · ${__('Lid')} ${lid_deg}°` : `${__('Explode')} ${explode}%`"
+								@click="mobile_controls_open = !mobile_controls_open"
+							/>
+							<Switch v-model="fade_others" :label="__('Fade')" />
+						</div>
+						<div v-if="mobile_controls_open" class="mt-2 flex flex-wrap items-center gap-3 border-t border-outline-gray-1 pt-2">
+							<label class="flex flex-1 items-center gap-2 text-ink-gray-7">
+								<span class="text-[11px] font-medium">{{ __("Explode") }}</span>
+								<input v-model.number="explode" type="range" min="0" max="100" class="min-w-[80px] flex-1 accent-ink-gray-9" />
+								<span class="w-8 text-end text-[11px] text-ink-gray-5">{{ explode }}%</span>
 							</label>
-						</template>
-						<Divider orientation="vertical" class="!h-4" />
-						<Switch v-model="fade_others" :label="__('Fade others')" />
+							<label v-if="has_lid" class="flex flex-1 items-center gap-2 text-ink-gray-7">
+								<span class="text-[11px] font-medium">{{ __("Lid") }}</span>
+								<input v-model.number="lid_deg" type="range" min="0" max="135" class="min-w-[80px] flex-1 accent-ink-gray-9" />
+								<span class="w-8 text-end text-[11px] text-ink-gray-5">{{ lid_deg }}°</span>
+							</label>
+						</div>
 					</div>
 				</template>
 			</div>

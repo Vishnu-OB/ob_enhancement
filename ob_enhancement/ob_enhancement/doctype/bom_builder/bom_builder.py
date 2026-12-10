@@ -18,9 +18,15 @@ VALID_NODE_TYPES = {"Finished Good", "Sub-BOM", "Operation", "Raw Material"} | S
 LOCKED_STATUSES = {"Generating", "Generated", "Archived"}
 APPROVER_ROLES = {"System Manager", "Manufacturing Manager"}
 BOM_SETTING_FIELDS = (
+	"target_warehouse",
 	"routing",
 	"project",
 	"is_phantom_bom",
+	"is_active",
+	"is_default",
+	"set_rate_based_on_warehouse",
+	"track_semi_finished_goods",
+	"process_loss_percentage",
 	"allow_alternative_item",
 	"transfer_material_against",
 	"backflush_based_on",
@@ -29,6 +35,10 @@ BOM_SETTING_FIELDS = (
 	"inspection_required",
 	"quality_inspection_template",
 	"show_in_website",
+	"website_image",
+	"show_items",
+	"show_operations",
+	"web_long_description",
 )
 COST_CONFIG_FIELDS = (
 	"company",
@@ -39,7 +49,103 @@ COST_CONFIG_FIELDS = (
 	"price_list_currency",
 	"plc_conversion_rate",
 	"set_rate_of_sub_assembly_item_based_on_bom",
+	"set_rate_based_on_warehouse",
 )
+NODE_DEFAULT_ONES = {
+	"is_active",
+	"is_default",
+	"include_item_in_manufacturing",
+	"batch_size",
+	"finished_good_qty",
+}
+NODE_FLOAT_FIELDS = {
+	"rate",
+	"cost_allocation_per",
+	"process_loss_per",
+	"process_loss_percentage",
+	"hour_rate",
+	"time_in_mins",
+	"operating_cost",
+	"pos_x",
+	"pos_y",
+	"operating_cost_per_bom_quantity",
+	"batch_size",
+	"finished_good_qty",
+}
+NODE_INT_FIELDS = {
+	"sequence_id",
+	"is_collapsed",
+	"is_expanded_details",
+	"is_phantom_bom",
+	"is_active",
+	"is_default",
+	"set_rate_based_on_warehouse",
+	"track_semi_finished_goods",
+	"allow_alternative_item",
+	"sourced_by_supplier",
+	"do_not_explode",
+	"include_item_in_manufacturing",
+	"is_phantom_item",
+	"exclude_from_bom",
+	"fg_based_operating_cost",
+	"inspection_required",
+	"show_in_website",
+	"show_items",
+	"show_operations",
+	"fixed_time",
+	"set_cost_based_on_bom_qty",
+	"is_subcontracted",
+	"quality_inspection_required",
+	"skip_material_transfer",
+	"backflush_from_wip_warehouse",
+	"is_final_finished_good",
+}
+NODE_STRING_FIELDS = (
+	"node_id",
+	"node_type",
+	"node_label",
+	"parent_node",
+	"item_code",
+	"uom",
+	"warehouse",
+	"target_warehouse",
+	"description",
+	"generated_bom",
+	"last_generated_hash",
+	"scrap_items_json",
+	"operation",
+	"from_routing",
+	"workstation_type",
+	"workstation",
+	"routing",
+	"transfer_material_against",
+	"backflush_based_on",
+	"quality_inspection_template",
+	"project",
+	"website_image",
+	"web_long_description",
+	"finished_good",
+	"source_warehouse",
+	"wip_warehouse",
+	"fg_warehouse",
+)
+
+
+def _serialize_node_row(src):
+	"""Normalize a dict or BOMNode document into a flat BOM Node payload."""
+	getter = src.get if isinstance(src, dict) else src.get
+	row = {"valuation_type": getter("valuation_type") or "Valuation Rate"}
+	row["qty"] = flt(getter("qty")) if getter("node_type") != "Operation" else 0
+	for f in NODE_STRING_FIELDS:
+		val = getter(f)
+		row[f] = val if val is not None else ""
+	for f in NODE_FLOAT_FIELDS:
+		val = getter(f)
+		row[f] = (1.0 if f in NODE_DEFAULT_ONES else 0.0) if val is None else (flt(val) or (1.0 if f == "batch_size" else 0.0))
+	for f in NODE_INT_FIELDS:
+		val = getter(f)
+		row[f] = (1 if f in NODE_DEFAULT_ONES else 0) if val is None else cint(val)
+	return row
 
 
 class BOMBuilder(Document):
@@ -197,6 +303,9 @@ def _compute_required_quantities(builder):
 		nid = stack.pop()
 		parent_qty = req_qty[nid]
 		for child in children_map.get(nid, []):
+			if cint(child.get("exclude_from_bom")):
+				req_qty[child.node_id] = 0.0
+				continue
 			if child.node_type == "Operation":
 				req_qty[child.node_id] = parent_qty
 				stack.append(child.node_id)
@@ -221,8 +330,9 @@ def _make_bom_cost_proxy(cfg):
 	bom_doc.plc_conversion_rate = flt(cfg.get("plc_conversion_rate")) or 1.0
 	sub_bom_rate = cfg.get("set_rate_of_sub_assembly_item_based_on_bom")
 	bom_doc.set_rate_of_sub_assembly_item_based_on_bom = 1 if sub_bom_rate is None else cint(sub_bom_rate)
+	bom_doc.set_rate_based_on_warehouse = cint(cfg.get("set_rate_based_on_warehouse"))
 	bom_doc.default_source_warehouse = cfg.get("warehouse")
-	bom_doc.default_target_warehouse = cfg.get("warehouse")
+	bom_doc.default_target_warehouse = cfg.get("target_warehouse") or cfg.get("warehouse")
 	if company and bom_doc.currency:
 		bom_doc.set_conversion_rate()
 		bom_doc.set_plc_conversion_rate()
@@ -276,6 +386,7 @@ def _resolve_unit_price_with_basis(node, item, bom_proxy, eff_warehouse=None, co
 		"conversion_factor": flt(conv) or 1.0,
 		"source_warehouse": eff_warehouse or bom_proxy.default_source_warehouse,
 		"last_purchase_rate": item.get("last_purchase_rate"),
+		"set_rate_based_on_warehouse": cint(getattr(bom_proxy, "set_rate_based_on_warehouse", 0)),
 	}
 	rate = get_bom_item_rate(args, bom_proxy)
 	if rm_cost_as_per == "Price List":
@@ -438,7 +549,7 @@ def get_enriched_graph(builder_name):
 		node_dict["image"] = item.get("image") or ""
 		enriched_nodes.append(node_dict)
 
-		if n.node_type == "Raw Material" and n.item_code:
+		if n.node_type == "Raw Material" and n.item_code and not cint(n.get("exclude_from_bom")):
 			req_in_stock_uom = flt(req_qty) * conv
 			key = (n.item_code, eff_warehouse or "")
 			if key not in consolidated:
@@ -489,6 +600,7 @@ def get_enriched_graph(builder_name):
 			"status": builder.status,
 			"version": builder.version,
 			"previous_revision": builder.previous_revision,
+			"next_revision": frappe.db.get_value("BOM Builder", {"previous_revision": builder.name}, "name") or "",
 			"approved_by": builder.approved_by,
 			"approved_on": str(builder.approved_on) if builder.approved_on else "",
 			"change_log": builder.change_log or "",
@@ -519,14 +631,20 @@ def _compute_revision_diff(prev_name, curr_doc):
 
 	header_checks = (
 		("quantity", "Production Qty", flt),
-		("warehouse", "Default Warehouse", cstr),
+		("warehouse", "Source Warehouse", cstr),
+		("target_warehouse", "Target Warehouse", cstr),
 		("currency", "Currency", cstr),
 		("rm_cost_as_per", "RM Cost Based On", cstr),
 		("buying_price_list", "Price List", cstr),
 		("set_rate_of_sub_assembly_item_based_on_bom", "Sub-Assembly BOM Rate", cint),
+		("set_rate_based_on_warehouse", "Warehouse Rate Lookup", cint),
 		("routing", "Routing", cstr),
 		("project", "Project", cstr),
 		("is_phantom_bom", "Phantom BOM", cint),
+		("is_active", "Active", cint),
+		("is_default", "Default", cint),
+		("track_semi_finished_goods", "Produce Item per Op", cint),
+		("process_loss_percentage", "Process Loss %", flt),
 		("allow_alternative_item", "Allow Alternative Item", cint),
 		("transfer_material_against", "Transfer Material Against", cstr),
 		("backflush_based_on", "Backflush Based On", cstr),
@@ -535,6 +653,9 @@ def _compute_revision_diff(prev_name, curr_doc):
 		("inspection_required", "Inspection Required", cint),
 		("quality_inspection_template", "QI Template", cstr),
 		("show_in_website", "Show in Website", cint),
+		("website_image", "Website Image", cstr),
+		("show_items", "Show Items", cint),
+		("show_operations", "Show Operations", cint),
 	)
 	for field, label, cast in header_checks:
 		old_val, new_val = cast(prev_doc.get(field)), cast(curr_doc.get(field))
@@ -560,6 +681,10 @@ def _compute_revision_diff(prev_name, curr_doc):
 		("qty", "Qty", flt),
 		("uom", "UOM", cstr),
 		("warehouse", "Warehouse", cstr),
+		("target_warehouse", "Target Warehouse", cstr),
+		("include_item_in_manufacturing", "Include in Mfg", cint),
+		("is_phantom_item", "Phantom Item", cint),
+		("exclude_from_bom", "Exclude from BOM", cint),
 		("rate", "Rate", flt),
 		("operation", "Operation", cstr),
 		("sequence_id", "Seq", cint),
@@ -567,12 +692,26 @@ def _compute_revision_diff(prev_name, curr_doc):
 		("workstation", "Workstation", cstr),
 		("time_in_mins", "Time (mins)", flt),
 		("operating_cost", "Op. Cost", flt),
+		("fixed_time", "Fixed Time", cint),
+		("batch_size", "Batch Size", flt),
+		("set_cost_based_on_bom_qty", "Cost on BOM Qty", cint),
+		("is_subcontracted", "Subcontracted", cint),
+		("quality_inspection_required", "Op QI Required", cint),
+		("skip_material_transfer", "Skip Transfer", cint),
+		("backflush_from_wip_warehouse", "Backflush from WIP", cint),
+		("finished_good", "Step FG", cstr),
+		("finished_good_qty", "Step FG Qty", flt),
+		("is_final_finished_good", "Final FG", cint),
 		("parent_node", "Parent", cstr),
 		("valuation_type", "Valuation Type", cstr),
 		("cost_allocation_per", "Cost Alloc %", flt),
 		("process_loss_per", "Process Loss %", flt),
 		("routing", "Routing", cstr),
 		("is_phantom_bom", "Phantom BOM", cint),
+		("is_active", "Active", cint),
+		("is_default", "Default", cint),
+		("track_semi_finished_goods", "Produce Item per Op", cint),
+		("process_loss_percentage", "BOM Loss %", flt),
 		("allow_alternative_item", "Allow Alternative", cint),
 		("sourced_by_supplier", "Sourced by Supplier", cint),
 		("do_not_explode", "Do Not Explode", cint),
@@ -646,51 +785,7 @@ def save_builder_nodes(builder_name, nodes, builder_fields=None):
 	nodes_list = json.loads(nodes) if isinstance(nodes, str) else list(nodes or [])
 	builder.set("nodes", [])
 	for n in nodes_list:
-		builder.append(
-			"nodes",
-			{
-				"node_id": n.get("node_id"),
-				"node_type": n.get("node_type"),
-				"node_label": n.get("node_label"),
-				"parent_node": n.get("parent_node"),
-				"item_code": n.get("item_code"),
-				"qty": flt(n.get("qty")) if n.get("node_type") != "Operation" else 0,
-				"uom": n.get("uom"),
-				"warehouse": n.get("warehouse"),
-				"rate": flt(n.get("rate")),
-				"generated_bom": n.get("generated_bom"),
-				"last_generated_hash": n.get("last_generated_hash"),
-				"valuation_type": n.get("valuation_type") or "Valuation Rate",
-				"cost_allocation_per": flt(n.get("cost_allocation_per")),
-				"process_loss_per": flt(n.get("process_loss_per")),
-				"scrap_items_json": n.get("scrap_items_json") or "",
-				"operation": n.get("operation"),
-				"from_routing": n.get("from_routing") or "",
-				"sequence_id": cint(n.get("sequence_id")),
-				"workstation_type": n.get("workstation_type"),
-				"workstation": n.get("workstation"),
-				"hour_rate": flt(n.get("hour_rate")),
-				"time_in_mins": flt(n.get("time_in_mins")),
-				"operating_cost": flt(n.get("operating_cost")),
-				"pos_x": flt(n.get("pos_x")),
-				"pos_y": flt(n.get("pos_y")),
-				"is_collapsed": cint(n.get("is_collapsed")),
-				"is_expanded_details": cint(n.get("is_expanded_details")),
-				"routing": n.get("routing"),
-				"is_phantom_bom": cint(n.get("is_phantom_bom")),
-				"allow_alternative_item": cint(n.get("allow_alternative_item")),
-				"sourced_by_supplier": cint(n.get("sourced_by_supplier")),
-				"do_not_explode": cint(n.get("do_not_explode")),
-				"transfer_material_against": n.get("transfer_material_against") or "",
-				"backflush_based_on": n.get("backflush_based_on") or "",
-				"fg_based_operating_cost": cint(n.get("fg_based_operating_cost")),
-				"operating_cost_per_bom_quantity": flt(n.get("operating_cost_per_bom_quantity")),
-				"inspection_required": cint(n.get("inspection_required")),
-				"quality_inspection_template": n.get("quality_inspection_template"),
-				"project": n.get("project"),
-				"show_in_website": cint(n.get("show_in_website")),
-			},
-		)
+		builder.append("nodes", _serialize_node_row(n))
 
 	# Any edit after validation, approval, or failure returns to Draft so it is re-checked and re-approved
 	if builder.status in ("Validated", "Approved", "Failed"):
@@ -748,11 +843,11 @@ def create_revision(builder_name):
 	source = frappe.get_doc("BOM Builder", builder_name)
 	frappe.has_permission("BOM Builder", "read", doc=source, throw=True)
 	frappe.has_permission("BOM Builder", "create", throw=True)
-	if source.status != "Generated":
-		existing = frappe.db.get_value("BOM Builder", {"previous_revision": source.name}, "name")
-		if existing:
-			frappe.throw(_("Revision {0} already exists from {1}.").format(existing, source.name))
+	if source.status not in ("Generated", "Archived"):
 		frappe.throw(_("Only Generated designs can create a new revision."))
+	existing = frappe.db.get_value("BOM Builder", {"previous_revision": source.name}, "name")
+	if existing:
+		frappe.throw(_("Revision {0} already exists from {1}.").format(existing, source.name))
 
 	rev = frappe.new_doc("BOM Builder")
 	for field in (
@@ -781,51 +876,7 @@ def create_revision(builder_name):
 	rev.status = "Draft"
 
 	for n in source.nodes or []:
-		row_dict = {
-			k: n.get(k)
-			for k in (
-				"node_id",
-				"node_type",
-				"node_label",
-				"parent_node",
-				"item_code",
-				"qty",
-				"uom",
-				"warehouse",
-				"rate",
-				"generated_bom",
-				"last_generated_hash",
-				"valuation_type",
-				"cost_allocation_per",
-				"process_loss_per",
-				"scrap_items_json",
-				"operation",
-				"sequence_id",
-				"workstation_type",
-				"workstation",
-				"hour_rate",
-				"time_in_mins",
-				"operating_cost",
-				"pos_x",
-				"pos_y",
-				"is_collapsed",
-				"is_expanded_details",
-				"routing",
-				"is_phantom_bom",
-				"allow_alternative_item",
-				"sourced_by_supplier",
-				"do_not_explode",
-				"transfer_material_against",
-				"backflush_based_on",
-				"fg_based_operating_cost",
-				"operating_cost_per_bom_quantity",
-				"inspection_required",
-				"quality_inspection_template",
-				"project",
-				"show_in_website",
-			)
-		}
-		rev.append("nodes", row_dict)
+		rev.append("nodes", _serialize_node_row(n))
 
 	rev.insert()
 	source.status = "Archived"
@@ -849,7 +900,11 @@ def _run_design_validation(builder):
 		for d in frappe.get_all("Item", fields=["name", "disabled", "stock_uom"], filters={"name": ["in", item_codes]}):
 			items_disabled[d.name] = d
 
-	warehouses = list({n.warehouse for n in nodes if n.warehouse} | ({builder.warehouse} if builder.warehouse else set()))
+	warehouses = {wh for n in nodes for wh in (n.warehouse, n.target_warehouse, n.source_warehouse, n.wip_warehouse, n.fg_warehouse) if wh}
+	for wh in (builder.warehouse, builder.target_warehouse):
+		if wh:
+			warehouses.add(wh)
+	warehouses = list(warehouses)
 	wh_companies = {}
 	if warehouses:
 		for w in frappe.get_all("Warehouse", fields=["name", "company"], filters={"name": ["in", warehouses]}):
@@ -858,6 +913,16 @@ def _run_design_validation(builder):
 	for wh, comp in wh_companies.items():
 		if builder.company and comp and comp != builder.company:
 			errors.append(_("Warehouse {0} belongs to {1}, not {2}.").format(wh, comp, builder.company))
+
+	nodes_by_id = {n.node_id: n for n in nodes}
+
+	def _find_container(node):
+		curr = nodes_by_id.get(node.parent_node)
+		while curr:
+			if curr.node_type in BOM_CONTAINER_TYPES:
+				return curr
+			curr = nodes_by_id.get(curr.parent_node)
+		return None
 
 	for n in nodes:
 		label = n.node_label or n.node_id
@@ -868,6 +933,12 @@ def _run_design_validation(builder):
 				errors.append(_("Operation node '{0}' requires a Workstation or Workstation Type.").format(label))
 			if flt(n.time_in_mins) < 0:
 				errors.append(_("Operation node '{0}' cannot have negative time.").format(label))
+			container = _find_container(n)
+			src_cfg = builder if (container and container.node_type == "Finished Good") else container
+			if src_cfg and cint(src_cfg.get("track_semi_finished_goods")) and not n.finished_good:
+				errors.append(_("Operation '{0}' requires an Output Item when Track Semi-Finished Goods is enabled.").format(label))
+		elif cint(n.get("exclude_from_bom")) and n.node_type in ("Raw Material", "Sub-BOM"):
+			continue
 		else:
 			if not n.item_code:
 				errors.append(_("{0} '{1}' requires an Item.").format(n.node_type, label))
@@ -887,12 +958,21 @@ def _run_design_validation(builder):
 				if flt(n.cost_allocation_per) < 0 or flt(n.cost_allocation_per) > 100:
 					errors.append(_("{0} '{1}' Cost Allocation % must be between 0 and 100.").format(n.node_type, label))
 
-		if n.node_type in BOM_CONTAINER_TYPES:
-			item_children, _ops, _sec = _collect_bom_children(n.node_id, children_map)
+		if n.node_type in BOM_CONTAINER_TYPES and (n.node_type == "Finished Good" or not cint(n.get("exclude_from_bom"))):
+			item_children, op_children, _sec = _collect_bom_children(n.node_id, children_map)
 			if not item_children:
 				errors.append(
 					_("{0} '{1}' must have at least one Raw Material or Sub-BOM child.").format(n.node_type, label)
 				)
+			src_cfg = builder if n.node_type == "Finished Good" else n
+			if cint(src_cfg.get("track_semi_finished_goods")) and op_children:
+				finals = [op for op in op_children if cint(op.get("is_final_finished_good"))]
+				if len(finals) != 1 or finals[0].finished_good != n.item_code:
+					errors.append(
+						_("{0} '{1}' must mark exactly one Operation as Final Finished Good with output {2}.").format(
+							n.node_type, label, n.item_code or label
+						)
+					)
 
 	graph = get_enriched_graph(builder.name)
 	shortages = [m for m in graph["consolidated_materials"] if m["shortage_qty"] > 0]
@@ -939,27 +1019,35 @@ def _can_reuse_generated_bom(bnode, payload_hash, submit_boms):
 
 def _build_bom_inputs(builder, bnode, children_map):
 	item_children, op_children, secondary_children = _collect_bom_children(bnode.node_id, children_map)
-	# When multiple operations are grouped under one OP node, assign materials overall to the BOM rather than one operation
-	direct_ops = [c for c in children_map.get(bnode.node_id, []) if c.node_type == "Operation"]
-	assign_op_on_items = len(direct_ops) == 1
+	op_children.sort(key=lambda c: (cint(c.sequence_id), c.idx or 0))
+	op_row_id_by_nid = {op.node_id: idx for idx, op in enumerate(op_children, start=1)}
+
+	src = builder if bnode.node_type == "Finished Good" else bnode
+	track_sfg = cint(src.get("track_semi_finished_goods"))
 	item_rows = [
 		{
 			"item_code": c.item_code,
 			"qty": flt(c.qty),
 			"uom": c.uom,
-			"source_warehouse": c.warehouse or builder.warehouse,
+			"description": c.description or None,
+			"source_warehouse": c.warehouse or src.warehouse or builder.warehouse,
 			"bom_no": c.generated_bom if c.node_type == "Sub-BOM" else None,
-			"operation": op_name if assign_op_on_items else None,
+			"operation": op_node.operation if op_node else None,
+			"operation_row_id": op_row_id_by_nid.get(op_node.node_id) if op_node else None,
 			"rate": flt(c.rate) if flt(c.rate) > 0 else None,
+			"include_item_in_manufacturing": (
+				1 if c.get("include_item_in_manufacturing") is None else cint(c.include_item_in_manufacturing)
+			),
+			"is_phantom_item": cint(c.get("is_phantom_item")),
 			"allow_alternative_item": cint(c.allow_alternative_item),
 			"sourced_by_supplier": cint(c.sourced_by_supplier),
 			"do_not_explode": cint(c.do_not_explode) if c.node_type == "Sub-BOM" else 0,
 		}
-		for c, op_name in item_children
+		for c, op_node in item_children
 	]
-	op_children.sort(key=lambda c: (cint(c.sequence_id), c.idx or 0))
-	op_rows = [
-		{
+	op_rows = []
+	for c in op_children:
+		row = {
 			"operation": c.operation,
 			"sequence_id": cint(c.sequence_id),
 			"workstation_type": c.workstation_type,
@@ -967,9 +1055,26 @@ def _build_bom_inputs(builder, bnode, children_map):
 			"hour_rate": flt(c.hour_rate),
 			"time_in_mins": flt(c.time_in_mins),
 			"operating_cost": flt(c.operating_cost),
+			"fixed_time": cint(c.get("fixed_time")),
+			"batch_size": flt(c.get("batch_size")) or 1.0,
+			"set_cost_based_on_bom_qty": cint(c.get("set_cost_based_on_bom_qty")),
+			"is_subcontracted": cint(c.get("is_subcontracted")),
+			"quality_inspection_required": cint(c.get("quality_inspection_required")),
+			"skip_material_transfer": cint(c.get("skip_material_transfer")),
+			"backflush_from_wip_warehouse": cint(c.get("backflush_from_wip_warehouse")),
 		}
-		for c in op_children
-	]
+		if track_sfg:
+			row.update(
+				{
+					"finished_good": c.get("finished_good"),
+					"finished_good_qty": flt(c.get("finished_good_qty")) or 1.0,
+					"is_final_finished_good": cint(c.get("is_final_finished_good")),
+					"source_warehouse": c.get("source_warehouse") or None,
+					"wip_warehouse": c.get("wip_warehouse") or None,
+					"fg_warehouse": c.get("fg_warehouse") or None,
+				}
+			)
+		op_rows.append(row)
 
 	secondary_rows = []
 	for c in secondary_children:
@@ -995,11 +1100,14 @@ def _build_bom_inputs(builder, bnode, children_map):
 			}
 		)
 
-	src = builder if bnode.node_type == "Finished Good" else bnode
 	fg_op_cost = cint(src.fg_based_operating_cost)
 	qi_required = cint(src.inspection_required)
+	is_active = 1 if src.get("is_active") is None else cint(src.get("is_active"))
+	is_default = (1 if src.get("is_default") is None else cint(src.get("is_default"))) if is_active else 0
+	show_website = cint(src.show_in_website)
 	header_fields = {
 		"quantity": flt(bnode.qty) or 1,
+		"uom": bnode.uom or frappe.get_cached_value("Item", bnode.item_code, "stock_uom"),
 		"currency": builder.currency,
 		"conversion_rate": flt(builder.conversion_rate) or 1.0,
 		"rm_cost_as_per": builder.rm_cost_as_per or "Valuation Rate",
@@ -1007,12 +1115,16 @@ def _build_bom_inputs(builder, bnode, children_map):
 		"price_list_currency": builder.price_list_currency,
 		"plc_conversion_rate": flt(builder.plc_conversion_rate) or 1.0,
 		"set_rate_of_sub_assembly_item_based_on_bom": cint(builder.set_rate_of_sub_assembly_item_based_on_bom),
-		"default_source_warehouse": builder.warehouse,
-		"default_target_warehouse": builder.warehouse,
+		"default_source_warehouse": src.warehouse or builder.warehouse,
+		"default_target_warehouse": src.get("target_warehouse") or builder.get("target_warehouse") or src.warehouse or builder.warehouse,
 		"with_operations": 1 if op_rows else 0,
 		"routing": src.routing or None,
 		"project": src.project or builder.project or None,
 		"is_phantom_bom": cint(src.is_phantom_bom),
+		"is_active": is_active,
+		"is_default": is_default,
+		"track_semi_finished_goods": track_sfg,
+		"process_loss_percentage": flt(src.get("process_loss_percentage")),
 		"allow_alternative_item": cint(src.allow_alternative_item),
 		"transfer_material_against": src.transfer_material_against or builder.transfer_material_against or "Work Order",
 		"backflush_based_on": src.backflush_based_on or builder.backflush_based_on or "",
@@ -1020,7 +1132,11 @@ def _build_bom_inputs(builder, bnode, children_map):
 		"operating_cost_per_bom_quantity": flt(src.operating_cost_per_bom_quantity) if fg_op_cost else 0,
 		"inspection_required": qi_required,
 		"quality_inspection_template": src.quality_inspection_template if qi_required else None,
-		"show_in_website": cint(src.show_in_website),
+		"show_in_website": show_website,
+		"website_image": src.get("website_image") if show_website else None,
+		"show_items": cint(src.get("show_items")) if show_website else 0,
+		"show_operations": cint(src.get("show_operations")) if show_website else 0,
+		"web_long_description": src.get("web_long_description") if show_website else None,
 	}
 	return header_fields, item_rows, op_rows, secondary_rows
 
@@ -1090,21 +1206,28 @@ def import_from_bom(builder_name, bom_no):
 			"item_code": bom_doc.item,
 			"qty": qty,
 			"uom": uom,
-			"warehouse": (item_row.source_warehouse if item_row else None) or bom_doc.default_source_warehouse or "",
-			"generated_bom": bom_doc.name,
-			"allow_alternative_item": cint(item_row.allow_alternative_item) if item_row else cint(bom_doc.allow_alternative_item),
-			"sourced_by_supplier": cint(item_row.sourced_by_supplier) if item_row else 0,
-			"do_not_explode": cint(item_row.do_not_explode) if item_row else 0,
+		"warehouse": (item_row.source_warehouse if item_row else None) or bom_doc.default_source_warehouse or "",
+		"target_warehouse": bom_doc.default_target_warehouse or "",
+		"description": (item_row.description if item_row else None) or "",
+		"include_item_in_manufacturing": cint(item_row.include_item_in_manufacturing) if item_row else 1,
+		"is_phantom_item": cint(item_row.is_phantom_item) if item_row else 0,
+		"generated_bom": bom_doc.name,
+		"allow_alternative_item": cint(item_row.allow_alternative_item) if item_row else cint(bom_doc.allow_alternative_item),
+		"sourced_by_supplier": cint(item_row.sourced_by_supplier) if item_row else 0,
+		"do_not_explode": cint(item_row.do_not_explode) if item_row else 0,
 		}
 		for f in BOM_SETTING_FIELDS:
-			if f != "allow_alternative_item":
+			if f not in ("allow_alternative_item", "target_warehouse"):
 				container[f] = bom_doc.get(f)
 		builder.append("nodes", container)
 
 		op_id_by_name = {}
+		op_id_by_idx = {}
 		for op in sorted(bom_doc.operations or [], key=lambda o: (cint(o.sequence_id), o.idx or 0)):
 			op_nid = next_id("op")
 			op_id_by_name.setdefault(op.operation, op_nid)
+			if op.idx:
+				op_id_by_idx[cint(op.idx)] = op_nid
 			builder.append(
 				"nodes",
 				{
@@ -1119,11 +1242,24 @@ def import_from_bom(builder_name, bom_no):
 					"hour_rate": flt(op.hour_rate),
 					"time_in_mins": flt(op.time_in_mins),
 					"operating_cost": flt(op.operating_cost),
+					"fixed_time": cint(op.get("fixed_time")),
+					"batch_size": flt(op.get("batch_size")) or 1.0,
+					"set_cost_based_on_bom_qty": cint(op.get("set_cost_based_on_bom_qty")),
+					"is_subcontracted": cint(op.get("is_subcontracted")),
+					"quality_inspection_required": cint(op.get("quality_inspection_required")),
+					"skip_material_transfer": cint(op.get("skip_material_transfer")),
+					"backflush_from_wip_warehouse": cint(op.get("backflush_from_wip_warehouse")),
+					"finished_good": op.get("finished_good") or "",
+					"finished_good_qty": flt(op.get("finished_good_qty")) or 1.0,
+					"is_final_finished_good": cint(op.get("is_final_finished_good")),
+					"source_warehouse": op.get("source_warehouse") or "",
+					"wip_warehouse": op.get("wip_warehouse") or "",
+					"fg_warehouse": op.get("fg_warehouse") or "",
 				},
 			)
 
 		for row in bom_doc.items or []:
-			row_parent = op_id_by_name.get(row.operation) or node_id
+			row_parent = op_id_by_idx.get(cint(row.get("operation_row_id"))) or op_id_by_name.get(row.operation) or node_id
 			if row.bom_no and not cint(row.do_not_explode) and row.bom_no not in visited and frappe.db.exists("BOM", row.bom_no):
 				child_bom = frappe.get_doc("BOM", row.bom_no)
 				walk_bom(child_bom, next_id("sub"), row_parent, "Sub-BOM", row, visited | {row.bom_no})
@@ -1136,11 +1272,14 @@ def import_from_bom(builder_name, bom_no):
 						"node_label": row.item_name or row.item_code,
 						"parent_node": row_parent,
 						"item_code": row.item_code,
+						"description": row.description or "",
 						"qty": flt(row.qty),
 						"uom": row.uom,
 						"warehouse": row.source_warehouse or "",
 						"rate": flt(row.rate),
 						"generated_bom": row.bom_no or "",
+						"include_item_in_manufacturing": 1 if row.get("include_item_in_manufacturing") is None else cint(row.include_item_in_manufacturing),
+						"is_phantom_item": cint(row.get("is_phantom_item")),
 						"allow_alternative_item": cint(row.allow_alternative_item),
 						"sourced_by_supplier": cint(row.sourced_by_supplier),
 						"do_not_explode": cint(row.do_not_explode),
@@ -1254,7 +1393,10 @@ def run_bom_generation_job(builder_name, submit_boms=0, user=None):
 				curr = nodes_by_id.get(curr.parent_node)
 			return d
 
-		bom_nodes = [n for n in builder.nodes if n.node_type in BOM_CONTAINER_TYPES]
+		bom_nodes = [
+			n for n in builder.nodes
+			if n.node_type in BOM_CONTAINER_TYPES and (n.node_type == "Finished Good" or not cint(n.get("exclude_from_bom")))
+		]
 		bom_nodes.sort(key=lambda n: get_depth(n.node_id), reverse=True)
 
 		generated_summary = []
@@ -1361,7 +1503,27 @@ def run_bom_generation_job(builder_name, submit_boms=0, user=None):
 		return {"builder_name": builder_name, "status": "Failed", "error": err_msg}
 
 
+def _preserve_bom_item_mfg_flags(bom_doc, excluded_indices):
+	"""Restore explicit include_item_in_manufacturing=0 after BOM Item fetch_from overwrites."""
+	for i in excluded_indices:
+		if i < len(bom_doc.items):
+			row = bom_doc.items[i]
+			row.include_item_in_manufacturing = 0
+			row.db_set("include_item_in_manufacturing", 0, update_modified=False)
+			if bom_doc.docstatus == 1:
+				frappe.db.set_value(
+					"BOM Explosion Item",
+					{"parent": bom_doc.name, "item_code": row.item_code},
+					"include_item_in_manufacturing",
+					0,
+					update_modified=False,
+				)
+
+
 def _upsert_bom_for_node(builder, bnode, header_fields, item_rows, op_rows, secondary_rows, submit_bom):
+	excluded_mfg_indices = {
+		i for i, r in enumerate(item_rows) if r.get("include_item_in_manufacturing") is not None and cint(r.get("include_item_in_manufacturing")) == 0
+	}
 	bom_doc = None
 	if bnode.generated_bom and frappe.db.exists("BOM", bnode.generated_bom):
 		candidate = frappe.get_doc("BOM", bnode.generated_bom)
@@ -1383,8 +1545,6 @@ def _upsert_bom_for_node(builder, bnode, header_fields, item_rows, op_rows, seco
 				"doctype": "BOM",
 				"item": bnode.item_code,
 				"company": builder.company,
-				"is_active": 1,
-				"is_default": 1,
 				"items": item_rows,
 				"operations": op_rows,
 				"secondary_items": secondary_rows,
@@ -1395,24 +1555,28 @@ def _upsert_bom_for_node(builder, bnode, header_fields, item_rows, op_rows, seco
 
 	if submit_bom and bom_doc.docstatus == 0:
 		bom_doc.submit()
+	if excluded_mfg_indices:
+		_preserve_bom_item_mfg_flags(bom_doc, excluded_mfg_indices)
 	return bom_doc, was_created
 
 
 def _collect_bom_children(bnode_id, children_map):
-	"""Return ([(item_node, operation_name_or_None)], [op_node], [secondary_node]) for a BOM container."""
+	"""Return ([(item_node, op_node_or_None)], [op_node], [secondary_node]) for a BOM container."""
 	item_children = []
 	op_children = []
 	secondary_children = []
 
 	def walk(parent_id, active_op):
 		for child in children_map.get(parent_id, []):
+			if cint(child.get("exclude_from_bom")):
+				continue
 			if child.node_type in ("Raw Material", "Sub-BOM"):
 				item_children.append((child, active_op))
 			elif child.node_type in SECONDARY_TYPES:
 				secondary_children.append(child)
 			elif child.node_type == "Operation":
 				op_children.append(child)
-				walk(child.node_id, child.operation)
+				walk(child.node_id, child)
 
 	walk(bnode_id, None)
 	return item_children, op_children, secondary_children
@@ -1547,3 +1711,280 @@ def update_cad_settings(builder_name, cad_file=None, cad_mapping_json=None):
 		)
 	builder.save()
 	return {"cad_file": builder.cad_file or "", "cad_mapping_json": builder.cad_mapping_json or ""}
+
+
+def _design_nodes_to_matcher_parts(nodes):
+	return [
+		frappe._dict(
+			name=n.node_id,
+			part_number=(n.node_label or "").strip(),
+			part_name=(n.node_label or "").strip(),
+			description=n.description or "",
+		)
+		for n in nodes
+	]
+
+
+@frappe.whitelist()
+def import_design_file(builder_name, file_url=None, replace_existing=1):
+	"""Import an assembly tree from an attached .step/.stp/.csv file into BOM Builder.nodes."""
+	from erpnext.manufacturing.doctype.bom_creator.bom_creator import get_items_by_code, read_design_file
+	from erpnext.manufacturing.doctype.bom_creator.item_matcher import ItemMatcher
+
+	builder = frappe.get_doc("BOM Builder", builder_name)
+	frappe.has_permission("BOM Builder", "write", doc=builder, throw=True)
+	if builder.status in LOCKED_STATUSES:
+		frappe.throw(_("BOM Builder {0} is locked in {1} status.").format(builder.name, builder.status))
+
+	target_url = file_url or builder.cad_file
+	if not target_url:
+		frappe.throw(_("Attach a STEP (.step/.stp) or CSV file first."))
+
+	design = read_design_file(target_url)
+	parts = design.get("parts") or []
+	if not parts:
+		frappe.throw(_("No BOM parts found in {0}.").format(target_url))
+
+	flat_parts = []
+	seq = [0]
+
+	def collect_flat(rows):
+		for row in rows:
+			seq[0] += 1
+			nid = f"imp_{seq[0]}"
+			row["_tmp_id"] = nid
+			flat_parts.append(
+				frappe._dict(
+					name=nid,
+					part_number=(row.get("part_number") or "").strip(),
+					part_name=(row.get("part_name") or row.get("part_number") or "").strip(),
+					description=row.get("description") or "",
+				)
+			)
+			collect_flat(row.get("children") or [])
+
+	collect_flat(parts)
+	matches = ItemMatcher(flat_parts).get_matches()
+	matched_codes = [m["item_code"] for m in matches.values() if m.get("item_code")]
+	items_by_code = get_items_by_code(matched_codes) if matched_codes else {}
+	item_names = (
+		{
+			d.name: d.item_name
+			for d in frappe.get_all("Item", fields=["name", "item_name"], filters={"name": ["in", matched_codes]})
+		}
+		if matched_codes
+		else {}
+	)
+
+	root_node = next((n for n in builder.nodes if n.node_type == "Finished Good"), None)
+	root_id = root_node.node_id if root_node else "root"
+	if cint(replace_existing):
+		kept = [root_node] if root_node else []
+		if not kept:
+			root_item = builder.finished_good or (
+				matches.get(parts[0]["_tmp_id"], {}).get("item_code") if len(parts) == 1 else ""
+			)
+			kept = [
+				frappe._dict(
+					_serialize_node_row(
+						{
+							"node_id": root_id,
+							"node_type": "Finished Good",
+							"node_label": design.get("design_name") or builder.title or root_item or "Finished Good",
+							"item_code": root_item,
+							"qty": flt(builder.quantity) or 1.0,
+							"uom": frappe.get_cached_value("Item", root_item, "stock_uom") if root_item else "",
+							"warehouse": builder.warehouse or "",
+						}
+					)
+				)
+			]
+		builder.set("nodes", [])
+		for k in kept:
+			builder.append("nodes", _serialize_node_row(k))
+
+	def append_tree(rows, parent_id):
+		for row in rows:
+			nid = row["_tmp_id"]
+			has_children = bool(row.get("children"))
+			match = matches.get(nid)
+			item_code = match["item_code"] if (match and match.get("is_selected")) else ""
+			item_meta = items_by_code.get(item_code)
+			label = row.get("part_name") or row.get("part_number") or item_code or nid
+			builder.append(
+				"nodes",
+				_serialize_node_row(
+					{
+						"node_id": nid,
+						"node_type": "Sub-BOM" if has_children else "Raw Material",
+						"node_label": label,
+						"parent_node": parent_id,
+						"item_code": item_code,
+						"qty": flt(row.get("quantity")) or 1.0,
+						"uom": (item_meta.stock_uom if item_meta else "") or (row.get("uom") or ""),
+						"description": row.get("description") or item_names.get(item_code) or "",
+					}
+				),
+			)
+			if has_children:
+				append_tree(row["children"], nid)
+
+	# If top-level matches root part_number (e.g. STEP root assembly), import its children under root
+	top_nodes = (
+		parts[0]["children"]
+		if len(parts) == 1 and parts[0].get("children") and (
+			not design.get("part_number") or parts[0].get("part_number") == design.get("part_number")
+		)
+		else parts
+	)
+	append_tree(top_nodes, root_id)
+	if not builder.title and design.get("design_name"):
+		builder.title = design["design_name"]
+	builder.save()
+	return get_enriched_graph(builder.name)
+
+
+@frappe.whitelist()
+def suggest_missing_items(builder_name):
+	"""Return fuzzy ERPNext Item suggestions for BOM Builder nodes missing item_code."""
+	from erpnext.manufacturing.doctype.bom_creator.item_matcher import ItemMatcher
+
+	builder = frappe.get_doc("BOM Builder", builder_name)
+	frappe.has_permission("BOM Builder", "read", doc=builder, throw=True)
+	missing = [
+		n
+		for n in builder.nodes or []
+		if n.node_type in ("Finished Good", "Sub-BOM", "Raw Material")
+		and not n.item_code
+		and not cint(n.get("exclude_from_bom"))
+	]
+	if not missing:
+		return []
+
+	matches = ItemMatcher(_design_nodes_to_matcher_parts(missing)).get_matches()
+	item_codes = [m["item_code"] for m in matches.values() if m.get("item_code")]
+	meta = (
+		{
+			d.name: d
+			for d in frappe.get_all(
+				"Item", fields=["name", "item_name", "stock_uom"], filters={"name": ["in", item_codes]}
+			)
+		}
+		if item_codes
+		else {}
+	)
+	out = []
+	for n in missing:
+		m = matches.get(n.node_id) or {}
+		info = meta.get(m.get("item_code")) or {}
+		out.append(
+			{
+				"node_id": n.node_id,
+				"node_type": n.node_type,
+				"node_label": n.node_label or n.node_id,
+				"description": n.description or "",
+				"qty": flt(n.qty) or 1.0,
+				"uom": n.uom or "",
+				"suggested_item_code": m.get("item_code") or "",
+				"suggested_item_name": info.get("item_name") or "",
+				"suggested_stock_uom": info.get("stock_uom") or "",
+				"score": m.get("score") or 0,
+				"matched_on": m.get("matched_on") or "",
+				"is_selected": bool(m.get("is_selected")),
+			}
+		)
+	return out
+
+
+@frappe.whitelist()
+def create_missing_items(builder_name, mappings, item_group=None, stock_uom="Nos"):
+	"""Map existing Items or bulk-create new Items for unlinked nodes, then save BOM Builder."""
+	from erpnext.manufacturing.doctype.bom_creator.bom_creator import get_items_by_code, make_item
+
+	builder = frappe.get_doc("BOM Builder", builder_name)
+	frappe.has_permission("BOM Builder", "write", doc=builder, throw=True)
+	if builder.status in LOCKED_STATUSES:
+		frappe.throw(_("BOM Builder {0} is locked in {1} status.").format(builder.name, builder.status))
+
+	rows = json.loads(mappings) if isinstance(mappings, str) else list(mappings or [])
+	default_group = item_group or frappe.db.get_single_value("Stock Settings", "item_group") or "All Item Groups"
+	default_uom = stock_uom or frappe.db.get_single_value("Stock Settings", "stock_uom") or "Nos"
+
+	codes_needed = [r.get("item_code") for r in rows if r.get("item_code")]
+	existing = get_items_by_code(codes_needed) if codes_needed else {}
+	node_map = {n.node_id: n for n in builder.nodes or []}
+	created = []
+
+	for r in rows:
+		n = node_map.get(r.get("node_id"))
+		if not n:
+			continue
+		if cint(r.get("exclude_from_bom")):
+			n.exclude_from_bom = 1
+			continue
+		code = (r.get("item_code") or n.node_label or "").strip()
+		if not code:
+			continue
+		if code in existing:
+			item_meta = existing[code]
+		elif cint(r.get("create_new", 1)):
+			frappe.has_permission("Item", "create", throw=True)
+			grp = r.get("item_group") or default_group
+			uom = r.get("stock_uom") or n.uom or default_uom
+			new_code = make_item(code, r.get("item_name") or n.node_label or code, r.get("description") or n.description, grp, uom)
+			item_meta = frappe._dict(name=new_code, stock_uom=uom)
+			existing[new_code] = item_meta
+			created.append(new_code)
+		else:
+			continue
+		n.item_code = item_meta.name
+		n.uom = n.uom or item_meta.stock_uom
+		n.item_name = frappe.get_cached_value("Item", item_meta.name, "item_name") or n.node_label or item_meta.name
+		if n.node_type == "Finished Good":
+			builder.finished_good = item_meta.name
+			builder.finished_good_name = n.item_name
+
+	builder.save()
+	graph = get_enriched_graph(builder.name)
+	graph["created_items"] = created
+	return graph
+
+
+@frappe.whitelist()
+def update_generated_bom_cost(builder_name):
+	"""Run ERPNext BOM.update_cost() bottom-up on BOMs generated from this design."""
+	builder = frappe.get_doc("BOM Builder", builder_name)
+	frappe.has_permission("BOM Builder", "write", doc=builder, throw=True)
+	nodes_by_id = {n.node_id: n for n in builder.nodes or []}
+
+	def depth(nid):
+		d, curr = 0, nodes_by_id.get(nid)
+		while curr and curr.parent_node:
+			d += 1
+			curr = nodes_by_id.get(curr.parent_node)
+		return d
+
+	bom_names = []
+	seen = set()
+	sorted_nodes = sorted(builder.nodes or [], key=lambda n: depth(n.node_id), reverse=True)
+	for n in sorted_nodes:
+		if n.generated_bom and n.generated_bom not in seen:
+			seen.add(n.generated_bom)
+			bom_names.append(n.generated_bom)
+	if builder.generated_bom and builder.generated_bom not in seen:
+		bom_names.append(builder.generated_bom)
+
+	updated = []
+	for bom_no in bom_names:
+		if not frappe.db.exists("BOM", bom_no):
+			continue
+		bom_doc = frappe.get_doc("BOM", bom_no)
+		frappe.has_permission("BOM", "write", doc=bom_doc, throw=True)
+		if bom_doc.docstatus < 2:
+			excluded_mfg_indices = {i for i, r in enumerate(bom_doc.items or []) if cint(r.include_item_in_manufacturing) == 0}
+			bom_doc.update_cost(update_hour_rate=True, save=True)
+			if excluded_mfg_indices:
+				_preserve_bom_item_mfg_flags(bom_doc, excluded_mfg_indices)
+			updated.append(bom_no)
+
+	return {"updated": updated, "graph": get_enriched_graph(builder.name)}

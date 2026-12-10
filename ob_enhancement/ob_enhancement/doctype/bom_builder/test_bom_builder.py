@@ -10,16 +10,20 @@ import frappe
 from ob_enhancement.ob_enhancement.doctype.bom_builder.bom_builder import (
 	_compute_stock_metrics,
 	approve_design,
+	create_missing_items,
 	create_revision,
 	generate_boms,
 	get_enriched_graph,
 	get_item_stock_details,
 	get_palette_catalog,
 	get_routing_operations,
+	import_design_file,
 	import_from_bom,
 	run_bom_generation_job,
 	save_builder_nodes,
+	suggest_missing_items,
 	update_cad_settings,
+	update_generated_bom_cost,
 	validate_design,
 )
 
@@ -766,3 +770,210 @@ class TestBOMBuilder(unittest.TestCase):
 		graph = get_enriched_graph(doc.name)
 		self.assertEqual(graph["builder"]["cad_file"], "/files/flip_box.obj")
 		self.assertIn("rm1", graph["builder"]["cad_mapping_json"])
+
+	def test_multi_operation_linkage_warehouses_and_flags(self):
+		op2 = _ensure_operation("_TEST_VBB_POLISHING")
+		wh_src = frappe.db.get_value("Warehouse", {"company": self.company, "is_group": 0}, "name")
+		wh_tgt = (
+			frappe.db.get_value("Warehouse", {"company": self.company, "is_group": 0, "name": ["!=", wh_src]}, "name")
+			or wh_src
+		)
+		doc = frappe.get_doc(
+			{
+				"doctype": "BOM Builder",
+				"finished_good": self.fg,
+				"company": self.company,
+				"warehouse": wh_src,
+				"target_warehouse": wh_tgt,
+				"process_loss_percentage": 5,
+				"allow_shortage_override": 1,
+				"nodes": [
+					{"node_id": "root", "node_type": "Finished Good", "item_code": self.fg, "qty": 2, "uom": "Nos"},
+					{
+						"node_id": "op1",
+						"node_type": "Operation",
+						"parent_node": "root",
+						"operation": self.op_link,
+						"sequence_id": 1,
+						"workstation": self.ws,
+						"time_in_mins": 15,
+						"fixed_time": 1,
+						"set_cost_based_on_bom_qty": 1,
+						"batch_size": 2,
+					},
+					{
+						"node_id": "op2",
+						"node_type": "Operation",
+						"parent_node": "root",
+						"operation": op2,
+						"sequence_id": 2,
+						"workstation": self.ws,
+						"time_in_mins": 10,
+					},
+					{
+						"node_id": "sub1",
+						"node_type": "Sub-BOM",
+						"parent_node": "op1",
+						"item_code": self.chain,
+						"qty": 1,
+						"uom": "Nos",
+						"warehouse": wh_src,
+						"target_warehouse": wh_tgt,
+					},
+					{
+						"node_id": "rm_sub",
+						"node_type": "Raw Material",
+						"parent_node": "sub1",
+						"item_code": self.gold,
+						"qty": 2,
+						"uom": "Nos",
+					},
+					{
+						"node_id": "rm_ref",
+						"node_type": "Raw Material",
+						"parent_node": "op2",
+						"item_code": self.clasp,
+						"qty": 1,
+						"uom": "Nos",
+						"include_item_in_manufacturing": 0,
+						"description": "Inspector jig reference",
+					},
+					{
+						"node_id": "rm_excl",
+						"node_type": "Raw Material",
+						"parent_node": "root",
+						"node_label": "CAD Jig Ignored",
+						"exclude_from_bom": 1,
+					},
+				],
+			}
+		).insert()
+
+		val = validate_design(doc.name)
+		self.assertTrue(val["valid"])
+		approve_design(doc.name)
+		gen = generate_boms(doc.name, submit_boms=0)
+		by_node = {b["node_id"]: b["bom"] for b in gen["boms"]}
+		self.assertNotIn("rm_excl", by_node)
+
+		fg_bom = frappe.get_doc("BOM", by_node["root"])
+		self.assertEqual(fg_bom.default_source_warehouse, wh_src)
+		self.assertEqual(fg_bom.default_target_warehouse, wh_tgt)
+		self.assertEqual(fg_bom.process_loss_percentage, 5)
+		self.assertEqual(len(fg_bom.operations), 2)
+		self.assertEqual(fg_bom.operations[0].fixed_time, 1)
+
+		item_by_code = {r.item_code: r for r in fg_bom.items}
+		self.assertEqual(item_by_code[self.chain].operation, self.op_link)
+		self.assertEqual(item_by_code[self.chain].operation_row_id, 1)
+		self.assertEqual(item_by_code[self.clasp].operation, op2)
+		self.assertEqual(item_by_code[self.clasp].operation_row_id, 2)
+		self.assertEqual(item_by_code[self.clasp].include_item_in_manufacturing, 0)
+		self.assertNotIn("CAD Jig Ignored", [r.item_name for r in fg_bom.items])
+
+		cost_res = update_generated_bom_cost(doc.name)
+		self.assertIn(by_node["root"], cost_res["updated"])
+
+	def test_track_semi_finished_goods_per_operation(self):
+		op2 = _ensure_operation("_TEST_VBB_FINAL_ASSY")
+		wh = frappe.db.get_value("Warehouse", {"company": self.company, "is_group": 0}, "name")
+		doc = frappe.get_doc(
+			{
+				"doctype": "BOM Builder",
+				"finished_good": self.fg,
+				"company": self.company,
+				"warehouse": wh,
+				"track_semi_finished_goods": 1,
+				"allow_shortage_override": 1,
+				"nodes": [
+					{"node_id": "root", "node_type": "Finished Good", "item_code": self.fg, "qty": 1, "uom": "Nos"},
+					{
+						"node_id": "op1",
+						"node_type": "Operation",
+						"parent_node": "root",
+						"operation": self.op_link,
+						"sequence_id": 1,
+						"workstation": self.ws,
+						"time_in_mins": 10,
+						"finished_good": self.chain,
+						"finished_good_qty": 1,
+						"source_warehouse": wh,
+						"wip_warehouse": wh,
+						"fg_warehouse": wh,
+					},
+					{
+						"node_id": "op2",
+						"node_type": "Operation",
+						"parent_node": "root",
+						"operation": op2,
+						"sequence_id": 2,
+						"workstation": self.ws,
+						"time_in_mins": 5,
+						"finished_good": self.fg,
+						"finished_good_qty": 1,
+						"is_final_finished_good": 1,
+						"source_warehouse": wh,
+						"wip_warehouse": wh,
+						"fg_warehouse": wh,
+					},
+					{"node_id": "rm1", "node_type": "Raw Material", "parent_node": "op1", "item_code": self.gold, "qty": 1, "uom": "Nos"},
+					{"node_id": "rm2", "node_type": "Raw Material", "parent_node": "op2", "item_code": self.clasp, "qty": 1, "uom": "Nos"},
+				],
+			}
+		).insert()
+
+		approve_design(doc.name)
+		gen = generate_boms(doc.name, submit_boms=0)
+		fg_bom = frappe.get_doc("BOM", gen["generated_bom"])
+		self.assertEqual(fg_bom.track_semi_finished_goods, 1)
+		self.assertEqual(fg_bom.operations[0].finished_good, self.chain)
+		self.assertEqual(fg_bom.operations[1].is_final_finished_good, 1)
+		self.assertEqual(fg_bom.items[0].operation_row_id, 1)
+		self.assertEqual(fg_bom.items[1].operation_row_id, 2)
+
+	def test_csv_import_suggest_and_create_missing_items(self):
+		doc = frappe.get_doc(
+			{"doctype": "BOM Builder", "finished_good": self.fg, "company": self.company}
+		).insert()
+		csv_content = "\n".join(
+			[
+				"Level,Part Number,Part Name,Quantity,Description",
+				f"1,{self.fg},Gold Necklace,1,Root item",
+				f"2,{self.gold},Gold 22K,2,Existing gold",
+				"2,_TEST_VBB_NEW_TAG,Brand New Tag,3,Unmapped tag",
+			]
+		)
+		fdoc = frappe.get_doc(
+			{
+				"doctype": "File",
+				"file_name": "_test_vbb_bom.csv",
+				"content": csv_content,
+				"is_private": 1,
+			}
+		).insert(ignore_permissions=True)
+
+		imported = import_design_file(doc.name, file_url=fdoc.file_url, replace_existing=1)
+		labels = {n["node_label"]: n for n in imported["nodes"]}
+		self.assertIn("Gold 22K", labels)
+		self.assertIn("Brand New Tag", labels)
+		self.assertEqual(labels["Gold 22K"]["item_code"], self.gold)
+		self.assertEqual(labels["Brand New Tag"]["item_code"], "")
+
+		suggestions = suggest_missing_items(doc.name)
+		self.assertEqual(len(suggestions), 1)
+		self.assertEqual(suggestions[0]["node_label"], "Brand New Tag")
+
+		created = create_missing_items(
+			doc.name,
+			mappings=[
+				{
+					"node_id": suggestions[0]["node_id"],
+					"item_code": "_TEST_VBB_NEW_TAG",
+					"item_name": "Brand New Tag",
+					"create_new": 1,
+					"stock_uom": "Nos",
+				}
+			],
+		)
+		self.assertIn("_TEST_VBB_NEW_TAG", created["created_items"])
+		self.assertTrue(frappe.db.exists("Item", "_TEST_VBB_NEW_TAG"))

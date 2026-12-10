@@ -327,10 +327,10 @@ defineExpose({ fit, show_top, show_left, center, keep_in_place, reveal, find_car
 		</div>
 
 		<div
-			v-if="$slots.panel"
 			ref="panel"
+			v-if="$slots.panel"
 			data-panel
-			class="absolute end-4 start-4 top-4 rounded-4 bg-surface-base sm:end-auto"
+			class="absolute end-3 start-3 top-3 rounded-4 bg-surface-base sm:end-auto sm:start-4 sm:top-4"
 		>
 			<slot name="panel" />
 		</div>
@@ -338,7 +338,7 @@ defineExpose({ fit, show_top, show_left, center, keep_in_place, reveal, find_car
 		<div
 			ref="toolbar"
 			data-panel
-			class="absolute bottom-4 start-4 flex items-center gap-0.5 rounded-5 border border-outline-gray-2 bg-surface-base p-1"
+			class="absolute bottom-3 start-3 flex max-w-[calc(100%-24px)] items-center gap-0.5 overflow-x-auto rounded-5 border border-outline-gray-2 bg-surface-base p-1 sm:bottom-4 sm:start-4"
 		>
 			<Tooltip :text="__('Zoom out')">
 				<Button

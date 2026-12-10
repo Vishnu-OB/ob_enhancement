@@ -66,8 +66,37 @@ const session_history = ref([]);
 
 const left_open = ref(false);
 const right_open = ref(true);
+const viewport_width = ref(typeof window !== "undefined" ? window.innerWidth : 1280);
+const is_mobile = computed(() => viewport_width.value < 1024);
 const insp_tab = ref("details");
 const manual_price_enabled = ref(false);
+
+const import_design_open = ref(false);
+const import_design_url = ref("");
+const import_replace_tree = ref(true);
+const importing_design = ref(false);
+
+const missing_items_open = ref(false);
+const missing_items_loading = ref(false);
+const missing_items_saving = ref(false);
+const missing_items_group = ref("");
+const missing_items_uom = ref("Nos");
+const missing_items_rows = ref([]);
+const updating_cost = ref(false);
+
+function toggle_left_panel() {
+	left_open.value = !left_open.value;
+	if (left_open.value && is_mobile.value) right_open.value = false;
+}
+
+function toggle_right_panel() {
+	right_open.value = !right_open.value;
+	if (right_open.value && is_mobile.value) left_open.value = false;
+}
+
+function on_window_resize() {
+	if (typeof window !== "undefined") viewport_width.value = window.innerWidth;
+}
 
 const settings_open = ref(false);
 const default_submit_boms = ref(false);
@@ -83,14 +112,20 @@ const settings_draft = reactive({
 	price_list_currency: "",
 	plc_conversion_rate: 1,
 	warehouse: "",
+	target_warehouse: "",
 	quantity: 1,
 	set_rate_of_sub_assembly_item_based_on_bom: true,
+	set_rate_based_on_warehouse: false,
 	transfer_material_against: "Work Order",
 	backflush_based_on: "",
 	inspection_required: false,
 	quality_inspection_template: "",
 	allow_alternative_item: false,
 	is_phantom_bom: false,
+	is_active: true,
+	is_default: true,
+	track_semi_finished_goods: false,
+	process_loss_percentage: 0,
 	fg_based_operating_cost: false,
 	operating_cost_per_bom_quantity: 0,
 	routing: "",
@@ -101,6 +136,10 @@ const settings_draft = reactive({
 	currency: "",
 	conversion_rate: 1,
 	show_in_website: false,
+	website_image: "",
+	show_items: false,
+	show_operations: false,
+	web_long_description: "",
 });
 
 // Undo / Redo snapshot stack
@@ -147,7 +186,12 @@ const open_sections = reactive({
 	op_main: true,
 	op_where: true,
 	op_cost: true,
+	op_sfg: true,
+	op_flags: false,
 	op_mats: true,
+	mat_price: true,
+	mat_stock: true,
+	mat_flags: false,
 	mat_price: true,
 	mat_stock: true,
 	sec_output: true,
@@ -436,6 +480,7 @@ const cad_parts_for_selected = computed(() => {
 // Undo / Redo Snapshot Helpers
 const EDITABLE_BUILDER_KEYS = [
 	"warehouse",
+	"target_warehouse",
 	"quantity",
 	"currency",
 	"conversion_rate",
@@ -444,9 +489,14 @@ const EDITABLE_BUILDER_KEYS = [
 	"price_list_currency",
 	"plc_conversion_rate",
 	"set_rate_of_sub_assembly_item_based_on_bom",
+	"set_rate_based_on_warehouse",
 	"routing",
 	"project",
 	"is_phantom_bom",
+	"is_active",
+	"is_default",
+	"track_semi_finished_goods",
+	"process_loss_percentage",
 	"allow_alternative_item",
 	"transfer_material_against",
 	"backflush_based_on",
@@ -455,6 +505,10 @@ const EDITABLE_BUILDER_KEYS = [
 	"inspection_required",
 	"quality_inspection_template",
 	"show_in_website",
+	"website_image",
+	"show_items",
+	"show_operations",
+	"web_long_description",
 	"allow_shortage_override",
 	"notes",
 ];
@@ -633,6 +687,7 @@ function compute_container_cost(container) {
 		const queue = [...(children_map.value[node.node_id] || [])];
 		while (queue.length) {
 			const c = queue.shift();
+			if (c.exclude_from_bom) continue;
 			if (c.node_type === "Operation") {
 				ops += Number(c.operating_cost) || 0;
 				queue.push(...(children_map.value[c.node_id] || []));
@@ -649,6 +704,11 @@ function compute_container_cost(container) {
 		}
 		const total = Math.max(0, mats + ops - rec);
 		const qty = Number(node.qty) || 1;
+		const loss_pct = Math.min(
+			99.9,
+			Math.max(0, Number((node.node_type === "Finished Good" ? builder.value?.process_loss_percentage : node.process_loss_percentage) || 0)),
+		);
+		const net_qty = Math.max(0.0001, qty * (1 - loss_pct / 100));
 		const row = {
 			node_id: node.node_id,
 			node_type: node.node_type,
@@ -659,7 +719,7 @@ function compute_container_cost(container) {
 			operating_cost: Number(ops.toFixed(2)),
 			recovered_cost: Number(rec.toFixed(2)),
 			total_cost: Number(total.toFixed(2)),
-			unit_cost: Number((total / qty).toFixed(2)),
+			unit_cost: Number((total / net_qty).toFixed(2)),
 		};
 		rows.push(row);
 		return row;
@@ -719,6 +779,7 @@ const bottom_checks = computed(() => {
 		for (const msg of last_validation.value.warnings || []) items.push({ level: "warn", message: msg, node_id: null });
 	}
 	for (const n of nodes.value) {
+		if (n.exclude_from_bom) continue;
 		if (n.node_type !== "Operation" && !n.item_code) {
 			items.push({ level: "error", message: __("{0}: Missing Item Code", [n.node_label || n.node_id]), node_id: n.node_id });
 		}
@@ -1168,12 +1229,30 @@ function select_node(id) {
 	selected_id.value = id;
 	insp_tab.value = "details";
 	right_open.value = true;
+	if (is_mobile.value) left_open.value = false;
 	const node = nodes_by_id.value[id];
 	manual_price_enabled.value = Number(node?.rate) > 0;
 	if (node?.node_type === "Raw Material" && node.item_code && !node.rate_basis) {
 		refresh_node_rate_and_stock(node);
 	}
 }
+
+const selected_op_container = computed(() => {
+	let cur = selected_node.value;
+	if (!cur || cur.node_type !== "Operation") return null;
+	cur = nodes_by_id.value[cur.parent_node];
+	while (cur) {
+		if (cur.node_type === "Finished Good" || cur.node_type === "Sub-BOM") return cur;
+		cur = nodes_by_id.value[cur.parent_node];
+	}
+	return null;
+});
+
+const selected_op_tracks_sfg = computed(() => {
+	const c = selected_op_container.value;
+	if (!c) return Boolean(builder.value?.track_semi_finished_goods);
+	return Boolean(c.node_type === "Finished Good" ? builder.value?.track_semi_finished_goods : c.track_semi_finished_goods);
+});
 
 function add_child(parent, node_type, preset = {}) {
 	if (is_locked.value) return;
@@ -1202,6 +1281,15 @@ function add_child(parent, node_type, preset = {}) {
 		hour_rate: Number(preset.hour_rate || 0),
 		time_in_mins: Number(preset.time_in_mins || 0),
 		operating_cost: Number(preset.operating_cost || 0),
+		include_item_in_manufacturing: 1,
+		is_phantom_item: 0,
+		exclude_from_bom: 0,
+		is_active: 1,
+		is_default: 1,
+		fixed_time: 0,
+		batch_size: 1,
+		finished_good_qty: 1,
+		process_loss_percentage: 0,
 		is_collapsed: 0,
 		is_expanded_details: 0,
 		stock_status: "Sufficient",
@@ -1505,16 +1593,22 @@ function open_settings_dialog() {
 		price_list_currency: b.price_list_currency || "",
 		plc_conversion_rate: Number(b.plc_conversion_rate) || 1,
 		warehouse: b.warehouse || "",
+		target_warehouse: b.target_warehouse || "",
 		quantity: Number(b.quantity) || 1,
 		set_rate_of_sub_assembly_item_based_on_bom: Boolean(
 			b.set_rate_of_sub_assembly_item_based_on_bom ?? 1,
 		),
+		set_rate_based_on_warehouse: Boolean(b.set_rate_based_on_warehouse),
 		transfer_material_against: b.transfer_material_against || "Work Order",
 		backflush_based_on: b.backflush_based_on || "",
 		inspection_required: Boolean(b.inspection_required),
 		quality_inspection_template: b.quality_inspection_template || "",
 		allow_alternative_item: Boolean(b.allow_alternative_item),
 		is_phantom_bom: Boolean(b.is_phantom_bom),
+		is_active: b.is_active === undefined || b.is_active === null ? true : Boolean(b.is_active),
+		is_default: b.is_default === undefined || b.is_default === null ? true : Boolean(b.is_default),
+		track_semi_finished_goods: Boolean(b.track_semi_finished_goods),
+		process_loss_percentage: Number(b.process_loss_percentage) || 0,
 		fg_based_operating_cost: Boolean(b.fg_based_operating_cost),
 		operating_cost_per_bom_quantity: Number(b.operating_cost_per_bom_quantity) || 0,
 		routing: b.routing || "",
@@ -1525,6 +1619,10 @@ function open_settings_dialog() {
 		currency: b.currency || "",
 		conversion_rate: Number(b.conversion_rate) || 1,
 		show_in_website: Boolean(b.show_in_website),
+		website_image: b.website_image || "",
+		show_items: Boolean(b.show_items),
+		show_operations: Boolean(b.show_operations),
+		web_long_description: b.web_long_description || "",
 	});
 	settings_open.value = true;
 }
@@ -1588,6 +1686,11 @@ async function reset_settings_defaults() {
 		quality_inspection_template: "",
 		allow_alternative_item: false,
 		is_phantom_bom: false,
+		is_active: true,
+		is_default: true,
+		track_semi_finished_goods: false,
+		set_rate_based_on_warehouse: false,
+		process_loss_percentage: 0,
 		fg_based_operating_cost: false,
 		operating_cost_per_bom_quantity: 0,
 		allow_shortage_override: false,
@@ -1595,6 +1698,21 @@ async function reset_settings_defaults() {
 		currency: comp_curr,
 		conversion_rate: 1,
 		show_in_website: false,
+		website_image: "",
+		show_items: false,
+		show_operations: false,
+		web_long_description: "",
+	});
+}
+
+function upload_frappe_file(allow_types, on_uploaded) {
+	new frappe.ui.FileUploader({
+		doctype: "BOM Builder",
+		docname: builder_name.value,
+		restrictions: { allowed_file_types: allow_types },
+		on_success: (file_doc) => {
+			if (file_doc?.file_url) on_uploaded(file_doc.file_url);
+		},
 	});
 }
 
@@ -1610,14 +1728,20 @@ async function apply_design_settings() {
 		price_list_currency: settings_draft.price_list_currency || "",
 		plc_conversion_rate: Number(settings_draft.plc_conversion_rate) || 1,
 		warehouse: settings_draft.warehouse || "",
+		target_warehouse: settings_draft.target_warehouse || "",
 		quantity: Number(settings_draft.quantity) || 1,
 		set_rate_of_sub_assembly_item_based_on_bom: settings_draft.set_rate_of_sub_assembly_item_based_on_bom ? 1 : 0,
+		set_rate_based_on_warehouse: settings_draft.set_rate_based_on_warehouse ? 1 : 0,
 		transfer_material_against: settings_draft.transfer_material_against || "Work Order",
 		backflush_based_on: settings_draft.backflush_based_on || "",
 		inspection_required: settings_draft.inspection_required ? 1 : 0,
 		quality_inspection_template: settings_draft.quality_inspection_template || "",
 		allow_alternative_item: settings_draft.allow_alternative_item ? 1 : 0,
 		is_phantom_bom: settings_draft.is_phantom_bom ? 1 : 0,
+		is_active: settings_draft.is_active ? 1 : 0,
+		is_default: settings_draft.is_default ? 1 : 0,
+		track_semi_finished_goods: settings_draft.track_semi_finished_goods ? 1 : 0,
+		process_loss_percentage: Number(settings_draft.process_loss_percentage) || 0,
 		fg_based_operating_cost: settings_draft.fg_based_operating_cost ? 1 : 0,
 		operating_cost_per_bom_quantity: Number(settings_draft.operating_cost_per_bom_quantity) || 0,
 		routing: settings_draft.routing || "",
@@ -1627,10 +1751,17 @@ async function apply_design_settings() {
 		currency: settings_draft.currency || "",
 		conversion_rate: Number(settings_draft.conversion_rate) || 1,
 		show_in_website: settings_draft.show_in_website ? 1 : 0,
+		website_image: settings_draft.website_image || "",
+		show_items: settings_draft.show_items ? 1 : 0,
+		show_operations: settings_draft.show_operations ? 1 : 0,
+		web_long_description: settings_draft.web_long_description || "",
 	});
 	if (root_node.value) {
 		root_node.value.qty = b.quantity;
 		if (b.warehouse) root_node.value.warehouse = b.warehouse;
+		root_node.value.target_warehouse = b.target_warehouse || "";
+		root_node.value.process_loss_percentage = Number(b.process_loss_percentage) || 0;
+		root_node.value.track_semi_finished_goods = b.track_semi_finished_goods ? 1 : 0;
 	}
 	default_submit_boms.value = Boolean(settings_draft.submit_on_generate);
 	settings_open.value = false;
@@ -1700,6 +1831,7 @@ async function save_design(alert_msg = null) {
 			const builder_fields = {
 				finished_good: b.finished_good || "",
 				warehouse: b.warehouse || "",
+				target_warehouse: b.target_warehouse || "",
 				quantity: safe_qty,
 				currency: b.currency || "",
 				conversion_rate: Number(b.conversion_rate) || 1,
@@ -1708,9 +1840,14 @@ async function save_design(alert_msg = null) {
 				price_list_currency: b.price_list_currency || "",
 				plc_conversion_rate: Number(b.plc_conversion_rate) || 1,
 				set_rate_of_sub_assembly_item_based_on_bom: b.set_rate_of_sub_assembly_item_based_on_bom ? 1 : 0,
+				set_rate_based_on_warehouse: b.set_rate_based_on_warehouse ? 1 : 0,
 				routing: b.routing || "",
 				project: b.project || "",
 				is_phantom_bom: b.is_phantom_bom ? 1 : 0,
+				is_active: b.is_active === undefined || b.is_active === null ? 1 : (b.is_active ? 1 : 0),
+				is_default: b.is_default === undefined || b.is_default === null ? 1 : (b.is_default ? 1 : 0),
+				track_semi_finished_goods: b.track_semi_finished_goods ? 1 : 0,
+				process_loss_percentage: Number(b.process_loss_percentage) || 0,
 				allow_alternative_item: b.allow_alternative_item ? 1 : 0,
 				transfer_material_against: b.transfer_material_against || "Work Order",
 				backflush_based_on: b.backflush_based_on || "",
@@ -1719,6 +1856,10 @@ async function save_design(alert_msg = null) {
 				inspection_required: b.inspection_required ? 1 : 0,
 				quality_inspection_template: b.quality_inspection_template || "",
 				show_in_website: b.show_in_website ? 1 : 0,
+				website_image: b.website_image || "",
+				show_items: b.show_items ? 1 : 0,
+				show_operations: b.show_operations ? 1 : 0,
+				web_long_description: b.web_long_description || "",
 				allow_shortage_override: b.allow_shortage_override ? 1 : 0,
 				notes: b.notes || "",
 				cad_file: b.cad_file || "",
@@ -1922,6 +2063,94 @@ function open_add_routing_dialog(container_node) {
 	d.show();
 }
 
+function open_import_design_dialog() {
+	if (!builder_name.value || is_locked.value) return;
+	import_design_url.value = builder.value?.cad_file || "";
+	import_replace_tree.value = true;
+	import_design_open.value = true;
+}
+
+async function run_import_design() {
+	if (!import_design_url.value || importing_design.value) return;
+	importing_design.value = true;
+	try {
+		const res = await frappe.xcall(`${API}.import_design_file`, {
+			builder_name: builder_name.value,
+			file_url: import_design_url.value,
+			replace_existing: import_replace_tree.value ? 1 : 0,
+		});
+		if (res?.builder) {
+			import_design_open.value = false;
+			await load_builder(builder_name.value);
+			frappe.show_alert({ message: __("Design tree imported"), indicator: "green" });
+			const unlinked = (nodes.value || []).some((n) => n.node_type !== "Operation" && !n.item_code && !n.exclude_from_bom);
+			if (unlinked) open_missing_items_dialog();
+		}
+	} finally {
+		importing_design.value = false;
+	}
+}
+
+async function open_missing_items_dialog() {
+	if (!builder_name.value) return;
+	missing_items_open.value = true;
+	missing_items_loading.value = true;
+	try {
+		const rows = await frappe.xcall(`${API}.suggest_missing_items`, { builder_name: builder_name.value });
+		missing_items_rows.value = (rows || []).map((r) => ({
+			...r,
+			item_code: r.suggested_item_code || r.node_label,
+			item_name: r.suggested_item_name || r.node_label,
+			stock_uom: r.suggested_stock_uom || r.uom || missing_items_uom.value || "Nos",
+			create_new: !r.suggested_item_code,
+			exclude_from_bom: false,
+		}));
+	} finally {
+		missing_items_loading.value = false;
+	}
+}
+
+async function apply_missing_items() {
+	if (!builder_name.value || is_locked.value || missing_items_saving.value) return;
+	missing_items_saving.value = true;
+	try {
+		const res = await frappe.xcall(`${API}.create_missing_items`, {
+			builder_name: builder_name.value,
+			mappings: JSON.stringify(missing_items_rows.value),
+			item_group: missing_items_group.value || null,
+			stock_uom: missing_items_uom.value || "Nos",
+		});
+		if (res?.builder) {
+			missing_items_open.value = false;
+			await load_builder(builder_name.value);
+			await load_catalog();
+			const cnt = res.created_items?.length || 0;
+			frappe.show_alert({
+				message: cnt ? __("Linked nodes and created {0} new Item(s)", [cnt]) : __("Updated Item links"),
+				indicator: "green",
+			});
+		}
+	} finally {
+		missing_items_saving.value = false;
+	}
+}
+
+async function update_bom_cost() {
+	if (!builder_name.value || updating_cost.value) return;
+	updating_cost.value = true;
+	try {
+		const res = await frappe.xcall(`${API}.update_generated_bom_cost`, { builder_name: builder_name.value });
+		await load_builder(builder_name.value);
+		const cnt = res?.updated?.length || 0;
+		frappe.show_alert({
+			message: cnt ? __("Updated cost on {0} BOM(s)", [cnt]) : __("No active generated BOMs to update"),
+			indicator: cnt ? "green" : "orange",
+		});
+	} finally {
+		updating_cost.value = false;
+	}
+}
+
 function open_import_bom_dialog() {
 	if (!builder_name.value || is_locked.value) return;
 	const d = new frappe.ui.Dialog({
@@ -2047,25 +2276,33 @@ const inspector_header_menu = computed(() => {
 });
 
 const primary_action_meta = computed(() => {
-	const st = builder.value?.status;
+	const b = builder.value;
+	const st = b?.status;
 	if (st === "Draft") return { label: __("Validate"), icon: "lucide-check-circle", theme: "gray", run: () => validate_design() };
 	if (st === "Validated") return { label: __("Approve"), icon: "lucide-shield-check", theme: "blue", run: () => approve_design() };
 	if (st === "Approved" || st === "Failed") {
 		return { label: __("Generate BOMs"), icon: "lucide-sparkles", theme: "gray", run: () => generate_boms(default_submit_boms.value) };
 	}
 	if (st === "Generated") return { label: __("New Revision"), icon: "lucide-git-branch", theme: "gray", run: () => create_revision() };
+	if (st === "Archived") {
+		if (b?.next_revision) {
+			return { label: __("Open {0}", [b.next_revision]), icon: "lucide-arrow-right", theme: "gray", run: () => on_select_builder(b.next_revision) };
+		}
+		return { label: __("New Revision"), icon: "lucide-git-branch", theme: "gray", run: () => create_revision() };
+	}
 	if (st === "Generating") return { label: __("Refresh Status"), icon: "lucide-refresh-cw", theme: "gray", run: () => load_builder(builder_name.value) };
 	return { label: __("Save"), icon: "lucide-save", theme: "gray", run: () => save_design() };
 });
 
 const PRIMARY_SPLIT_OPTIONS = computed(() => {
+	const b = builder.value;
 	const items = [];
 	if (!is_locked.value) {
 		items.push({ label: __("Save Design"), icon: "lucide-save", onClick: () => save_design() });
 		items.push({ label: __("Validate Design"), icon: "lucide-check-circle", onClick: () => validate_design() });
 		items.push({ label: __("Approve Design"), icon: "lucide-shield-check", onClick: () => approve_design() });
 	}
-	if (builder.value?.status === "Approved" || builder.value?.status === "Failed") {
+	if (b?.status === "Approved" || b?.status === "Failed") {
 		items.push({
 			group: __("BOM Generation"),
 			options: [
@@ -2074,8 +2311,14 @@ const PRIMARY_SPLIT_OPTIONS = computed(() => {
 			],
 		});
 	}
-	if (builder.value?.status === "Generated") {
+	if (b?.status === "Generated" || (b?.status === "Archived" && !b?.next_revision)) {
 		items.push({ label: __("Create New Revision"), icon: "lucide-git-branch", onClick: () => create_revision() });
+	}
+	if (b?.next_revision) {
+		items.push({ label: __("Open Next Revision ({0})", [b.next_revision]), icon: "lucide-arrow-right", onClick: () => on_select_builder(b.next_revision) });
+	}
+	if (b?.previous_revision) {
+		items.push({ label: __("Open Previous Revision ({0})", [b.previous_revision]), icon: "lucide-history", onClick: () => on_select_builder(b.previous_revision) });
 	}
 	return items;
 });
@@ -2092,6 +2335,16 @@ const ACTION_ITEMS = computed(() => {
 	];
 	if (!is_locked.value) {
 		items.push({ label: __("Import from BOM"), icon: "lucide-download", onClick: () => open_import_bom_dialog() });
+		items.push({ label: __("Import STEP / CSV Tree"), icon: "lucide-file-code-2", onClick: () => open_import_design_dialog() });
+		items.push({ label: __("Map / Create Missing Items"), icon: "lucide-wand-sparkles", onClick: () => open_missing_items_dialog() });
+	}
+	if (builder.value?.generated_bom) {
+		items.push({ label: __("Update Generated BOM Cost"), icon: "lucide-refresh-cw", onClick: () => update_bom_cost() });
+		items.push({
+			label: __("Compare BOMs"),
+			icon: "lucide-git-compare",
+			onClick: () => window.open(`/app/bom-comparison-tool?bom1=${encodeURIComponent(builder.value.generated_bom)}`, "_blank"),
+		});
 	}
 	if (builder_name.value) {
 		items.push({
@@ -2212,8 +2465,23 @@ function get_desk_page_head() {
 	);
 }
 
+watch(cad_view_mode, (mode) => {
+	if (mode !== "tree" && viewport_width.value < 768) {
+		left_open.value = false;
+		right_open.value = false;
+		bottom_open.value = false;
+		top_strip_open.value = false;
+	}
+});
+
 onMounted(async () => {
 	emit("title", __("BOM Designer"));
+	on_window_resize();
+	if (is_mobile.value) {
+		right_open.value = false;
+		left_open.value = false;
+		if (viewport_width.value < 768) top_strip_open.value = false;
+	}
 	const page_head = get_desk_page_head();
 	if (page_head) {
 		page_head.classList.add("hide");
@@ -2221,6 +2489,7 @@ onMounted(async () => {
 	}
 	window.addEventListener("focus", on_window_focus);
 	window.addEventListener("keydown", on_keydown);
+	window.addEventListener("resize", on_window_resize);
 	frappe.realtime?.on("bom_builder_generation", on_generation_event);
 	await Promise.all([load_builders(), load_catalog()]);
 	if (props.route?.[1]) {
@@ -2238,6 +2507,7 @@ onBeforeUnmount(() => {
 	}
 	window.removeEventListener("focus", on_window_focus);
 	window.removeEventListener("keydown", on_keydown);
+	window.removeEventListener("resize", on_window_resize);
 	window.removeEventListener("pointermove", on_pointer_move);
 	window.removeEventListener("pointerup", on_pointer_up);
 	stop_bottom_resize();
@@ -2251,8 +2521,17 @@ onBeforeUnmount(() => {
 		class="relative flex h-full flex-col overflow-hidden rounded-5 border border-outline-gray-2 bg-surface-base text-ink-gray-8"
 	>
 		<!-- Top Header Bar -->
-		<header class="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-outline-gray-2 bg-surface-base px-4">
-			<div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+		<header class="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-outline-gray-2 bg-surface-base px-2.5 py-1.5 sm:flex-nowrap sm:gap-3 sm:px-4 sm:py-0">
+			<div class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden sm:gap-2">
+				<Button
+					v-if="builder"
+					icon="lucide-panel-left"
+					:variant="left_open ? 'solid' : 'ghost'"
+					size="sm"
+					class="shrink-0 lg:hidden"
+					:title="__('Toggle Palette')"
+					@click="toggle_left_panel"
+				/>
 				<span v-if="builder" class="hidden shrink-0 text-sm font-semibold text-ink-gray-7 md:inline whitespace-nowrap">
 					{{ __("BOM Designer") }}
 				</span>
@@ -2331,10 +2610,12 @@ onBeforeUnmount(() => {
 
 				<Button
 					v-if="builder"
-					:label="__('Design Settings')"
-					icon-left="lucide-sliders-horizontal"
+					:label="viewport_width >= 640 ? __('Design Settings') : undefined"
+					:icon="viewport_width < 640 ? 'lucide-sliders-horizontal' : undefined"
+					:icon-left="viewport_width >= 640 ? 'lucide-sliders-horizontal' : undefined"
 					variant="subtle"
 					size="sm"
+					:title="__('Design Settings')"
 					@click="open_settings_dialog"
 				/>
 
@@ -2348,6 +2629,16 @@ onBeforeUnmount(() => {
 					/>
 				</Tooltip>
 
+				<Button
+					v-if="builder"
+					icon="lucide-panel-right"
+					:variant="right_open ? 'solid' : 'ghost'"
+					size="sm"
+					class="shrink-0 lg:hidden"
+					:title="__('Toggle Inspector')"
+					@click="toggle_right_panel"
+				/>
+
 				<Dropdown :options="ACTION_ITEMS" align="end">
 					<Button icon="lucide-ellipsis" variant="subtle" size="sm" />
 				</Dropdown>
@@ -2359,10 +2650,10 @@ onBeforeUnmount(() => {
 						:theme="primary_action_meta.theme"
 						variant="solid"
 						size="sm"
-						class="rounded-e-none"
+						:class="PRIMARY_SPLIT_OPTIONS.length ? 'rounded-e-none' : ''"
 						@click="primary_action_meta.run"
 					/>
-					<Dropdown :options="PRIMARY_SPLIT_OPTIONS" align="end">
+					<Dropdown v-if="PRIMARY_SPLIT_OPTIONS.length" :options="PRIMARY_SPLIT_OPTIONS" align="end">
 						<Button
 							icon="lucide-chevron-down"
 							:theme="primary_action_meta.theme"
@@ -2387,9 +2678,9 @@ onBeforeUnmount(() => {
 		<!-- Workflow Stepper + 5 KPI Strip -->
 		<section
 			v-if="builder && top_strip_open"
-			class="flex shrink-0 flex-wrap items-center gap-3 border-b border-outline-gray-2 bg-surface-base px-4 py-2.5"
+			class="flex max-h-[34vh] shrink-0 flex-wrap items-center gap-2.5 overflow-y-auto border-b border-outline-gray-2 bg-surface-base px-2.5 py-2 sm:max-h-none sm:gap-3 sm:px-4 sm:py-2.5"
 		>
-			<div class="flex items-center gap-1 pr-2">
+			<div class="flex w-full items-center gap-1 overflow-x-auto pb-0.5 pr-2 lg:w-auto lg:pb-0">
 				<template v-for="(s, idx) in WORKFLOW_STEPS" :key="s.key">
 					<Button
 						variant="ghost"
@@ -2410,13 +2701,13 @@ onBeforeUnmount(() => {
 							{{ s.label }}
 						</span>
 					</Button>
-					<Divider v-if="idx < WORKFLOW_STEPS.length - 1" class="!w-4" />
+					<Divider v-if="idx < WORKFLOW_STEPS.length - 1" :flex-item="true" class="!w-4 !self-center" />
 				</template>
 			</div>
 
-			<Divider orientation="vertical" :flex-item="true" class="hidden sm:block" />
+			<Divider orientation="vertical" :flex-item="true" class="hidden lg:block" />
 
-			<div class="grid flex-1 grid-cols-2 gap-2 sm:grid-cols-5">
+			<div class="grid w-full flex-1 grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5 lg:w-auto">
 				<button
 					type="button"
 					class="rounded-5 border border-outline-gray-2 bg-surface-base px-3 py-1.5 text-left transition hover:bg-surface-gray-1"
@@ -2503,21 +2794,27 @@ onBeforeUnmount(() => {
 
 		<!-- 3-Panel Workspace Body -->
 		<div class="relative flex min-h-0 flex-1 overflow-hidden">
+			<div
+				v-if="(left_open || right_open) && is_mobile"
+				class="absolute inset-0 z-20 bg-surface-gray-9/25 lg:hidden"
+				@click="left_open = false; right_open = false"
+			/>
+
 			<!-- Left Collapsed Button -->
-			<div v-if="!left_open" class="absolute start-2 top-1/2 z-20 -translate-y-1/2">
+			<div v-if="!left_open" class="absolute start-2 top-1/2 z-10 hidden -translate-y-1/2 lg:block">
 				<Button
 					icon="lucide-chevrons-right"
 					variant="outline"
 					size="sm"
 					class="!size-7 !rounded-full !p-0 bg-surface-base shadow-md"
 					:title="__('Expand Left Panel')"
-					@click="left_open = true"
+					@click="toggle_left_panel"
 				/>
 			</div>
 
 			<!-- Left Palette -->
-			<aside v-else class="relative flex min-h-0 w-64 shrink-0 flex-col border-e border-outline-gray-2 bg-surface-base">
-				<div class="absolute -end-3.5 top-1/2 z-20 -translate-y-1/2">
+			<aside v-else class="absolute inset-y-0 start-0 z-30 flex min-h-0 w-[85vw] max-w-72 shrink-0 flex-col border-e border-outline-gray-2 bg-surface-base shadow-xl lg:relative lg:z-auto lg:w-64 lg:max-w-none lg:shadow-none">
+				<div class="absolute -end-3.5 top-1/2 z-20 hidden -translate-y-1/2 lg:block">
 					<Button
 						icon="lucide-chevrons-left"
 						variant="outline"
@@ -2542,6 +2839,7 @@ onBeforeUnmount(() => {
 						<Tooltip :text="__('Refresh Catalog')">
 							<Button icon="lucide-refresh-cw" variant="ghost" size="sm" @click="load_catalog" />
 						</Tooltip>
+						<Button icon="lucide-x" variant="ghost" size="sm" class="lg:hidden" @click="left_open = false" />
 					</div>
 				</div>
 
@@ -2587,7 +2885,7 @@ onBeforeUnmount(() => {
 			</aside>
 
 			<!-- Center Canvas + 3D Split -->
-			<div class="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+			<div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:flex-row">
 				<div v-show="cad_view_mode !== '3d'" class="relative min-h-0 min-w-0 flex-1 overflow-hidden">
 					<ChartCanvas
 						v-if="root_node"
@@ -2595,12 +2893,12 @@ onBeforeUnmount(() => {
 						@deselect="selected_id = null"
 					>
 						<template #panel>
-							<div class="flex flex-wrap items-center gap-2" @pointerdown.stop>
+							<div class="flex flex-wrap items-center gap-1.5 sm:gap-2" @pointerdown.stop>
 								<Select
 									:modelValue="builder_name || ''"
 									:options="builder_options"
 									:placeholder="__('Find a BOM Builder...')"
-									class="w-60"
+									class="w-44 sm:w-60"
 									@update:modelValue="(v) => v && on_select_builder(v)"
 								/>
 								<TabButtons v-if="builder" v-model="cad_view_mode" :options="CAD_MODES" />
@@ -2648,20 +2946,20 @@ onBeforeUnmount(() => {
 			</div>
 
 			<!-- Right Collapsed Button -->
-			<div v-if="!right_open" class="absolute end-2 top-1/2 z-20 -translate-y-1/2">
+			<div v-if="!right_open" class="absolute end-2 top-1/2 z-10 hidden -translate-y-1/2 lg:block">
 				<Button
 					icon="lucide-chevrons-left"
 					variant="outline"
 					size="sm"
 					class="!size-7 !rounded-full !p-0 bg-surface-base shadow-md"
 					:title="__('Expand Inspector Panel')"
-					@click="right_open = true"
+					@click="toggle_right_panel"
 				/>
 			</div>
 
 			<!-- Right Inspector Panel (HTML-inspired, 100% frappe-ui) -->
-			<aside v-else class="relative flex min-h-0 w-80 shrink-0 flex-col border-s border-outline-gray-2 bg-surface-base xl:w-[340px]">
-				<div class="absolute -start-3.5 top-1/2 z-20 -translate-y-1/2">
+			<aside v-else class="absolute inset-y-0 end-0 z-30 flex min-h-0 w-[90vw] max-w-sm shrink-0 flex-col border-s border-outline-gray-2 bg-surface-base shadow-xl lg:relative lg:z-auto lg:w-80 lg:max-w-none lg:shadow-none xl:w-[340px]">
+				<div class="absolute -start-3.5 top-1/2 z-20 hidden -translate-y-1/2 lg:block">
 					<Button
 						icon="lucide-chevrons-right"
 						variant="outline"
@@ -2712,6 +3010,7 @@ onBeforeUnmount(() => {
 						<Dropdown v-if="inspector_header_menu.length" :options="inspector_header_menu" align="end">
 							<Button icon="lucide-ellipsis-vertical" variant="ghost" size="sm" />
 						</Dropdown>
+						<Button icon="lucide-x" variant="ghost" size="sm" class="lg:hidden" @click="right_open = false" />
 					</div>
 
 					<!-- Sub-tabs for Sub-BOM and Raw Material -->
@@ -2766,9 +3065,25 @@ onBeforeUnmount(() => {
 										<LinkField
 											:modelValue="builder?.warehouse || selected_node.warehouse || ''"
 											doctype="Warehouse"
-											:label="__('Default warehouse')"
+											:label="__('Source warehouse')"
 											:disabled="is_locked"
-											@update:modelValue="(v) => { if (builder) builder.warehouse = v; selected_node.warehouse = v; dirty = true; commit_history(__('Changed default warehouse')); }"
+											@update:modelValue="(v) => { if (builder) builder.warehouse = v; selected_node.warehouse = v; dirty = true; commit_history(__('Changed source warehouse')); }"
+										/>
+									</div>
+									<div class="grid grid-cols-2 gap-2">
+										<LinkField
+											:modelValue="builder?.target_warehouse || ''"
+											doctype="Warehouse"
+											:label="__('Target warehouse')"
+											:disabled="is_locked"
+											@update:modelValue="(v) => { if (builder) builder.target_warehouse = v; selected_node.target_warehouse = v; dirty = true; commit_history(__('Changed target warehouse')); }"
+										/>
+										<FormControl
+											type="number"
+											:label="__('Process loss %')"
+											:modelValue="builder?.process_loss_percentage ?? 0"
+											:disabled="is_locked"
+											@update:modelValue="(v) => { if (builder) builder.process_loss_percentage = Number(v) || 0; selected_node.process_loss_percentage = Number(v) || 0; mark_field_edit('fg_loss', __('Updated process loss %')); }"
 										/>
 									</div>
 									<div class="flex items-center justify-between rounded-4 bg-surface-gray-1 px-2.5 py-2 text-xs">
@@ -2943,6 +3258,27 @@ onBeforeUnmount(() => {
 										:disabled="is_locked"
 										@update:modelValue="() => { dirty = true; commit_history(__('Changed project')); }"
 									/>
+									<Switch
+										:modelValue="Boolean(builder.track_semi_finished_goods)"
+										:label="__('Produce item per operation')"
+										:description="__('Track semi-finished goods, WIP and FG warehouses per step')"
+										:disabled="is_locked"
+										@update:modelValue="(v) => { builder.track_semi_finished_goods = v ? 1 : 0; dirty = true; commit_history(__('Toggled Produce item per operation')); }"
+									/>
+									<div class="grid grid-cols-2 gap-2 pt-0.5">
+										<Switch
+											:modelValue="builder.is_active === undefined || builder.is_active === null ? true : Boolean(builder.is_active)"
+											:label="__('Active BOM')"
+											:disabled="is_locked"
+											@update:modelValue="(v) => { builder.is_active = v ? 1 : 0; dirty = true; commit_history(__('Toggled active status')); }"
+										/>
+										<Switch
+											:modelValue="builder.is_default === undefined || builder.is_default === null ? true : Boolean(builder.is_default)"
+											:label="__('Default BOM')"
+											:disabled="is_locked"
+											@update:modelValue="(v) => { builder.is_default = v ? 1 : 0; dirty = true; commit_history(__('Toggled default BOM')); }"
+										/>
+									</div>
 								</div>
 							</div>
 						</template>
@@ -2995,12 +3331,36 @@ onBeforeUnmount(() => {
 												@update:modelValue="() => { dirty = true; commit_history(__('Changed UOM')); refresh_node_rate_and_stock(selected_node); }"
 											/>
 										</div>
-										<LinkField
-											v-model="selected_node.warehouse"
-											doctype="Warehouse"
-											:label="__('Warehouse')"
+										<div class="grid grid-cols-2 gap-2">
+											<LinkField
+												v-model="selected_node.warehouse"
+												doctype="Warehouse"
+												:label="__('Source warehouse')"
+												:disabled="is_locked"
+												@update:modelValue="() => { dirty = true; commit_history(__('Changed warehouse')); refresh_node_rate_and_stock(selected_node); }"
+											/>
+											<LinkField
+												v-model="selected_node.target_warehouse"
+												doctype="Warehouse"
+												:label="__('Target warehouse')"
+												:disabled="is_locked"
+												@update:modelValue="() => { dirty = true; commit_history(__('Changed target warehouse')); }"
+											/>
+										</div>
+										<FormControl
+											type="number"
+											:label="__('Process loss %')"
+											v-model="selected_node.process_loss_percentage"
 											:disabled="is_locked"
-											@update:modelValue="() => { dirty = true; commit_history(__('Changed warehouse')); refresh_node_rate_and_stock(selected_node); }"
+											@update:modelValue="mark_field_edit(`loss_${selected_node.node_id}`, __('Updated process loss %'))"
+										/>
+										<FormControl
+											type="textarea"
+											:rows="2"
+											:label="__('Description')"
+											v-model="selected_node.description"
+											:disabled="is_locked"
+											@update:modelValue="mark_field_edit(`desc_${selected_node.node_id}`, __('Updated description'))"
 										/>
 										<FormControl
 											type="select"
@@ -3128,6 +3488,41 @@ onBeforeUnmount(() => {
 											@update:modelValue="(v) => set_node_prop(selected_node, 'do_not_explode', v ? 1 : 0, __('Toggled Do Not Explode'))"
 										/>
 										<Switch
+											:modelValue="Boolean(selected_node.is_phantom_item)"
+											:label="__('Phantom item')"
+											:description="__('Explode phantom sub-assembly directly in Work Order')"
+											:disabled="is_locked"
+											@update:modelValue="(v) => set_node_prop(selected_node, 'is_phantom_item', v ? 1 : 0, __('Toggled Phantom item'))"
+										/>
+										<Switch
+											:modelValue="Boolean(selected_node.track_semi_finished_goods)"
+											:label="__('Produce item per operation')"
+											:description="__('Track semi-finished goods on each operation')"
+											:disabled="is_locked"
+											@update:modelValue="(v) => set_node_prop(selected_node, 'track_semi_finished_goods', v ? 1 : 0, __('Toggled Produce item per operation'))"
+										/>
+										<Switch
+											:modelValue="Boolean(selected_node.exclude_from_bom)"
+											:label="__('Exclude from BOM')"
+											:description="__('Keep in tree for reference only without generating a BOM row')"
+											:disabled="is_locked"
+											@update:modelValue="(v) => set_node_prop(selected_node, 'exclude_from_bom', v ? 1 : 0, __('Toggled Exclude from BOM'))"
+										/>
+										<div class="grid grid-cols-2 gap-2">
+											<Switch
+												:modelValue="selected_node.is_active === undefined || selected_node.is_active === null ? true : Boolean(selected_node.is_active)"
+												:label="__('Active BOM')"
+												:disabled="is_locked"
+												@update:modelValue="(v) => set_node_prop(selected_node, 'is_active', v ? 1 : 0, __('Toggled Sub-BOM active'))"
+											/>
+											<Switch
+												:modelValue="selected_node.is_default === undefined || selected_node.is_default === null ? true : Boolean(selected_node.is_default)"
+												:label="__('Default BOM')"
+												:disabled="is_locked"
+												@update:modelValue="(v) => set_node_prop(selected_node, 'is_default', v ? 1 : 0, __('Toggled Sub-BOM default'))"
+											/>
+										</div>
+										<Switch
 											:modelValue="Boolean(selected_node.inspection_required)"
 											:label="__('Quality inspection')"
 											:description="selected_node.quality_inspection_template || ''"
@@ -3182,6 +3577,26 @@ onBeforeUnmount(() => {
 											:description="__('For subcontracting')"
 											:disabled="is_locked"
 											@update:modelValue="(v) => set_node_prop(selected_node, 'sourced_by_supplier', v ? 1 : 0, __('Toggled supplier provided'))"
+										/>
+										<Switch
+											:modelValue="selected_node.include_item_in_manufacturing === undefined || selected_node.include_item_in_manufacturing === null ? true : Boolean(selected_node.include_item_in_manufacturing)"
+											:label="__('Include in manufacturing')"
+											:description="__('Include in Work Order material issue (uncheck for reference items)')"
+											:disabled="is_locked"
+											@update:modelValue="(v) => set_node_prop(selected_node, 'include_item_in_manufacturing', v ? 1 : 0, __('Toggled Include in manufacturing'))"
+										/>
+										<Switch
+											:modelValue="Boolean(selected_node.is_phantom_item)"
+											:label="__('Phantom item')"
+											:disabled="is_locked"
+											@update:modelValue="(v) => set_node_prop(selected_node, 'is_phantom_item', v ? 1 : 0, __('Toggled Phantom item'))"
+										/>
+										<Switch
+											:modelValue="Boolean(selected_node.exclude_from_bom)"
+											:label="__('Exclude from BOM')"
+											:description="__('Keep on canvas for reference without adding to generated BOM')"
+											:disabled="is_locked"
+											@update:modelValue="(v) => set_node_prop(selected_node, 'exclude_from_bom', v ? 1 : 0, __('Toggled Exclude from BOM'))"
 										/>
 									</div>
 								</div>
@@ -3362,6 +3777,121 @@ onBeforeUnmount(() => {
 										<span>{{ selected_node.time_in_mins || 0 }} min × {{ format_curr(selected_node.hour_rate) }}/h</span>
 										<strong class="text-xs text-ink-gray-9">{{ format_curr(selected_node.operating_cost) }}</strong>
 									</div>
+									<Switch
+										:modelValue="Boolean(selected_node.fixed_time)"
+										:label="__('Fixed time')"
+										:description="__('Duration stays fixed instead of scaling per unit')"
+										:disabled="is_locked"
+										@update:modelValue="(v) => set_node_prop(selected_node, 'fixed_time', v ? 1 : 0, __('Toggled Fixed time'))"
+									/>
+									<Switch
+										:modelValue="Boolean(selected_node.set_cost_based_on_bom_qty)"
+										:label="__('Set cost based on BOM qty')"
+										:disabled="is_locked"
+										@update:modelValue="(v) => set_node_prop(selected_node, 'set_cost_based_on_bom_qty', v ? 1 : 0, __('Toggled cost based on BOM qty'))"
+									/>
+									<FormControl
+										v-if="selected_node.set_cost_based_on_bom_qty"
+										type="number"
+										:label="__('Batch size')"
+										v-model="selected_node.batch_size"
+										:disabled="is_locked"
+										@update:modelValue="mark_field_edit(`bs_${selected_node.node_id}`, __('Updated operation batch size'))"
+									/>
+								</div>
+							</div>
+
+							<!-- Operation Execution Flags -->
+							<div class="py-3">
+								<button type="button" class="flex w-full items-center gap-2 text-left" @click="toggle_section('op_flags')">
+									<span class="lucide-sliders-horizontal size-3.5 text-ink-gray-6" aria-hidden="true" />
+									<span class="text-xs font-semibold text-ink-gray-9">{{ __("Execution options") }}</span>
+									<span class="flex-1" />
+									<span :class="open_sections.op_flags ? 'lucide-chevron-down' : 'lucide-chevron-right'" class="size-3.5 text-ink-gray-5" />
+								</button>
+								<div v-if="open_sections.op_flags" class="mt-2.5 space-y-2.5">
+									<Switch
+										:modelValue="Boolean(selected_node.is_subcontracted)"
+										:label="__('Subcontracted operation')"
+										:disabled="is_locked"
+										@update:modelValue="(v) => set_node_prop(selected_node, 'is_subcontracted', v ? 1 : 0, __('Toggled Subcontracted operation'))"
+									/>
+									<Switch
+										:modelValue="Boolean(selected_node.quality_inspection_required)"
+										:label="__('Quality inspection required')"
+										:disabled="is_locked"
+										@update:modelValue="(v) => set_node_prop(selected_node, 'quality_inspection_required', v ? 1 : 0, __('Toggled Op Quality Inspection'))"
+									/>
+									<Switch
+										:modelValue="Boolean(selected_node.skip_material_transfer)"
+										:label="__('Skip material transfer')"
+										:disabled="is_locked"
+										@update:modelValue="(v) => set_node_prop(selected_node, 'skip_material_transfer', v ? 1 : 0, __('Toggled Skip material transfer'))"
+									/>
+									<Switch
+										:modelValue="Boolean(selected_node.backflush_from_wip_warehouse)"
+										:label="__('Backflush raw materials from WIP')"
+										:disabled="is_locked"
+										@update:modelValue="(v) => set_node_prop(selected_node, 'backflush_from_wip_warehouse', v ? 1 : 0, __('Toggled Backflush from WIP'))"
+									/>
+								</div>
+							</div>
+
+							<!-- Semi-Finished Output (when container enables Track SFG) -->
+							<div v-if="selected_op_tracks_sfg" class="py-3">
+								<button type="button" class="flex w-full items-center gap-2 text-left" @click="toggle_section('op_sfg')">
+									<span class="lucide-package-check size-3.5 text-ink-gray-6" aria-hidden="true" />
+									<span class="text-xs font-semibold text-ink-gray-9">{{ __("Step output (Semi-Finished)") }}</span>
+									<span class="flex-1" />
+									<span :class="open_sections.op_sfg ? 'lucide-chevron-down' : 'lucide-chevron-right'" class="size-3.5 text-ink-gray-5" />
+								</button>
+								<div v-if="open_sections.op_sfg" class="mt-2.5 space-y-2.5">
+									<div class="grid grid-cols-[1fr_80px] gap-2">
+										<LinkField
+											v-model="selected_node.finished_good"
+											doctype="Item"
+											:label="__('Step Finished Good')"
+											:required="true"
+											:disabled="is_locked"
+											@update:modelValue="() => { dirty = true; commit_history(__('Updated step finished good')); }"
+										/>
+										<FormControl
+											type="number"
+											:label="__('Qty')"
+											v-model="selected_node.finished_good_qty"
+											:disabled="is_locked"
+											@update:modelValue="mark_field_edit(`fgq_${selected_node.node_id}`, __('Updated step output qty'))"
+										/>
+									</div>
+									<Switch
+										:modelValue="Boolean(selected_node.is_final_finished_good)"
+										:label="__('Final finished good step')"
+										:disabled="is_locked"
+										@update:modelValue="(v) => set_node_prop(selected_node, 'is_final_finished_good', v ? 1 : 0, __('Toggled final finished good step'))"
+									/>
+									<LinkField
+										v-model="selected_node.source_warehouse"
+										doctype="Warehouse"
+										:label="__('Source warehouse')"
+										:disabled="is_locked"
+										@update:modelValue="() => { dirty = true; commit_history(__('Updated op source warehouse')); }"
+									/>
+									<div class="grid grid-cols-2 gap-2">
+										<LinkField
+											v-model="selected_node.wip_warehouse"
+											doctype="Warehouse"
+											:label="__('WIP warehouse')"
+											:disabled="is_locked"
+											@update:modelValue="() => { dirty = true; commit_history(__('Updated op WIP warehouse')); }"
+										/>
+										<LinkField
+											v-model="selected_node.fg_warehouse"
+											doctype="Warehouse"
+											:label="__('FG warehouse')"
+											:disabled="is_locked"
+											@update:modelValue="() => { dirty = true; commit_history(__('Updated op FG warehouse')); }"
+										/>
+									</div>
 								</div>
 							</div>
 
@@ -3454,6 +3984,14 @@ onBeforeUnmount(() => {
 											:label="__('Warehouse')"
 											:disabled="is_locked"
 											@update:modelValue="() => { dirty = true; commit_history(__('Changed warehouse')); refresh_node_rate_and_stock(selected_node); }"
+										/>
+										<FormControl
+											type="textarea"
+											:rows="2"
+											:label="__('Description')"
+											v-model="selected_node.description"
+											:disabled="is_locked"
+											@update:modelValue="mark_field_edit(`desc_${selected_node.node_id}`, __('Updated material description'))"
 										/>
 										<div class="flex items-center justify-between rounded-4 bg-surface-gray-1 px-2.5 py-2 text-xs">
 											<span class="text-ink-gray-6">{{ per_box_text(selected_node) }}</span>
@@ -3570,6 +4108,26 @@ onBeforeUnmount(() => {
 											:description="__('For subcontracting')"
 											:disabled="is_locked"
 											@update:modelValue="(v) => set_node_prop(selected_node, 'sourced_by_supplier', v ? 1 : 0, __('Toggled supplier provided'))"
+										/>
+										<Switch
+											:modelValue="selected_node.include_item_in_manufacturing === undefined || selected_node.include_item_in_manufacturing === null ? true : Boolean(selected_node.include_item_in_manufacturing)"
+											:label="__('Include in manufacturing')"
+											:description="__('Include in Work Order material issue (uncheck for reference items)')"
+											:disabled="is_locked"
+											@update:modelValue="(v) => set_node_prop(selected_node, 'include_item_in_manufacturing', v ? 1 : 0, __('Toggled Include in manufacturing'))"
+										/>
+										<Switch
+											:modelValue="Boolean(selected_node.is_phantom_item)"
+											:label="__('Phantom item')"
+											:disabled="is_locked"
+											@update:modelValue="(v) => set_node_prop(selected_node, 'is_phantom_item', v ? 1 : 0, __('Toggled Phantom item'))"
+										/>
+										<Switch
+											:modelValue="Boolean(selected_node.exclude_from_bom)"
+											:label="__('Exclude from BOM')"
+											:description="__('Keep on canvas for reference without adding to generated BOM')"
+											:disabled="is_locked"
+											@update:modelValue="(v) => set_node_prop(selected_node, 'exclude_from_bom', v ? 1 : 0, __('Toggled Exclude from BOM'))"
 										/>
 									</div>
 								</div>
@@ -3828,7 +4386,7 @@ onBeforeUnmount(() => {
 		<section
 			v-if="builder"
 			class="relative z-10 flex shrink-0 flex-col border-t border-outline-gray-2 bg-surface-base"
-			:style="{ height: bottom_open ? `${bottom_height}px` : '40px' }"
+			:style="{ height: bottom_open ? `${is_mobile && !bottom_maximized ? Math.min(bottom_height, 300) : bottom_height}px` : '40px' }"
 		>
 			<!-- Drag-resize handle when open -->
 			<div
@@ -3838,7 +4396,7 @@ onBeforeUnmount(() => {
 				@pointerdown="start_bottom_resize"
 			/>
 
-			<div class="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-outline-gray-1 px-4">
+			<div class="flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-outline-gray-1 px-2.5 sm:gap-2 sm:px-4">
 				<div class="min-w-0 flex-1 overflow-x-auto" @click.capture="bottom_open = true">
 					<TabButtons v-model="bottom_tab" :options="BOTTOM_TABS" variant="ghost" @update:modelValue="bottom_open = true">
 						<template #suffix="{ button }">
@@ -3880,10 +4438,12 @@ onBeforeUnmount(() => {
 					<Divider orientation="vertical" class="mx-0.5 !h-4" />
 					<div class="inline-flex items-center">
 						<Button
-							:label="__('Export Excel')"
+							:label="viewport_width >= 640 ? __('Export Excel') : undefined"
+							:icon="viewport_width < 640 ? 'lucide-file-spreadsheet' : undefined"
+							:icon-left="viewport_width >= 640 ? 'lucide-file-spreadsheet' : undefined"
 							variant="ghost"
 							size="sm"
-							icon-left="lucide-file-spreadsheet"
+							:title="__('Export Excel')"
 							:disabled="!consolidated.length"
 							@click="export_materials_excel"
 						/>
@@ -3916,7 +4476,7 @@ onBeforeUnmount(() => {
 					<div class="flex flex-wrap items-center justify-between gap-2 border-b border-outline-gray-1 bg-surface-gray-1 px-3 py-1.5">
 						<div class="flex flex-wrap items-center gap-2">
 							<TabButtons v-model="mat_filter" :options="MAT_FILTER_OPTIONS" />
-							<TextInput v-model="mat_search" type="search" size="sm" :placeholder="__('Filter materials...')" class="w-48" />
+							<TextInput v-model="mat_search" type="search" size="sm" :placeholder="__('Filter materials...')" class="w-full sm:w-48" />
 						</div>
 						<div class="flex items-center gap-2">
 							<span class="text-xs text-ink-gray-6">
@@ -4005,8 +4565,8 @@ onBeforeUnmount(() => {
 
 				<!-- Cost Breakdown Tab -->
 				<template v-else-if="bottom_tab === 'cost'">
-					<div class="grid h-full grid-cols-1 lg:grid-cols-[330px_1fr]">
-						<div class="space-y-2 border-b border-outline-gray-1 p-3.5 lg:border-b-0 lg:border-e">
+					<div class="grid min-h-full grid-cols-1 lg:h-full lg:min-h-0 lg:grid-cols-[330px_1fr] lg:overflow-hidden">
+						<div class="space-y-2 border-b border-outline-gray-1 p-3.5 lg:min-h-0 lg:overflow-y-auto lg:border-b-0 lg:border-e">
 							<div class="flex items-center justify-between">
 								<span class="font-semibold text-ink-gray-9">{{ __("Batch of {0} {1}", [builder.quantity || 1, root_node?.uom || ""]) }}</span>
 								<Badge theme="gray" size="sm" :label="`${cost_bar_shares.mat_pct}% / ${cost_bar_shares.op_pct}%`" />
@@ -4038,14 +4598,14 @@ onBeforeUnmount(() => {
 									<b class="font-medium tabular-nums text-ink-green-6">-{{ format_curr(cost_breakdown.summary.recovered_cost) }}</b>
 								</div>
 							</div>
-							<Divider />
+							<Divider :flex-item="true" />
 							<div class="flex items-center justify-between font-semibold text-ink-gray-9">
 								<span>{{ __("Total · per unit {0}", [format_curr(cost_breakdown.summary.unit_cost)]) }}</span>
 								<span class="tabular-nums">{{ format_curr(cost_breakdown.summary.total_cost) }}</span>
 							</div>
 						</div>
 
-						<div class="min-w-0 overflow-auto">
+						<div class="min-w-0 overflow-auto lg:min-h-0">
 							<List
 								:columns="cost_list_columns"
 								:row-height="40"
@@ -4125,7 +4685,7 @@ onBeforeUnmount(() => {
 				<!-- History Tab -->
 				<template v-else-if="bottom_tab === 'history'">
 					<div class="grid h-full grid-cols-1" :class="revision_changes.length || builder.previous_revision ? 'lg:grid-cols-[1fr_280px]' : ''">
-						<div class="min-w-0 overflow-auto">
+						<div class="min-w-0 overflow-auto lg:min-h-0">
 							<List
 								:columns="['10rem', '11rem', 'minmax(0,1fr)']"
 								:row-height="40"
@@ -4218,11 +4778,17 @@ onBeforeUnmount(() => {
 								<FormControl type="number" :label="__('Price List Exchange Rate')" v-model="settings_draft.plc_conversion_rate" :disabled="is_locked" />
 							</div>
 						</template>
-						<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+						<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
 							<LinkField
 								v-model="settings_draft.warehouse"
 								doctype="Warehouse"
-								:label="__('Default warehouse')"
+								:label="__('Default Source Warehouse')"
+								:disabled="is_locked"
+							/>
+							<LinkField
+								v-model="settings_draft.target_warehouse"
+								doctype="Warehouse"
+								:label="__('Default Target Warehouse')"
 								:disabled="is_locked"
 							/>
 							<FormControl
@@ -4236,10 +4802,21 @@ onBeforeUnmount(() => {
 								</template>
 							</FormControl>
 						</div>
+						<FormControl
+							type="number"
+							:label="__('Process Loss %')"
+							v-model="settings_draft.process_loss_percentage"
+							:disabled="is_locked"
+						/>
 						<Switch
 							v-model="settings_draft.set_rate_of_sub_assembly_item_based_on_bom"
 							:label="__('Price sub-assemblies from their own BOM')"
 							:description="__('Recommended. Uses the cost built in this design.')"
+							:disabled="is_locked"
+						/>
+						<Switch
+							v-model="settings_draft.set_rate_based_on_warehouse"
+							:label="__('Fetch valuation rate strictly from source warehouse')"
 							:disabled="is_locked"
 						/>
 					</div>
@@ -4294,6 +4871,24 @@ onBeforeUnmount(() => {
 							:label="__('Treat top-level BOM as Phantom')"
 							:disabled="is_locked"
 						/>
+						<Switch
+							v-model="settings_draft.track_semi_finished_goods"
+							:label="__('Produce item per operation (Track Semi-Finished Goods)')"
+							:description="__('Enables step finished goods, WIP and FG warehouses per operation')"
+							:disabled="is_locked"
+						/>
+						<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+							<Switch
+								v-model="settings_draft.is_active"
+								:label="__('Is Active')"
+								:disabled="is_locked"
+							/>
+							<Switch
+								v-model="settings_draft.is_default"
+								:label="__('Is Default')"
+								:disabled="is_locked"
+							/>
+						</div>
 						<Switch
 							v-model="settings_draft.fg_based_operating_cost"
 							:label="__('FG based operating cost')"
@@ -4385,6 +4980,37 @@ onBeforeUnmount(() => {
 							:label="__('Show BOM on website')"
 							:disabled="is_locked"
 						/>
+						<template v-if="settings_draft.show_in_website">
+							<div class="flex flex-wrap items-end gap-2">
+								<div class="min-w-0 flex-1">
+									<FormControl
+										type="text"
+										:label="__('Website Image URL')"
+										v-model="settings_draft.website_image"
+										:disabled="is_locked"
+									/>
+								</div>
+								<Button
+									v-if="!is_locked"
+									:label="__('Upload')"
+									icon-left="lucide-upload"
+									variant="subtle"
+									size="sm"
+									@click="upload_frappe_file(['image/*'], (url) => (settings_draft.website_image = url))"
+								/>
+							</div>
+							<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+								<Switch v-model="settings_draft.show_items" :label="__('Show Items on Website')" :disabled="is_locked" />
+								<Switch v-model="settings_draft.show_operations" :label="__('Show Operations on Website')" :disabled="is_locked" />
+							</div>
+							<FormControl
+								type="textarea"
+								:rows="3"
+								:label="__('Website Specifications')"
+								v-model="settings_draft.web_long_description"
+								:disabled="is_locked"
+							/>
+						</template>
 					</div>
 				</div>
 			</div>
@@ -4395,6 +5021,88 @@ onBeforeUnmount(() => {
 					<div class="flex-1" />
 					<Button :label="__('Cancel')" variant="subtle" @click="settings_open = false" />
 					<Button :label="__('Apply')" variant="solid" :loading="saving" :disabled="is_locked" @click="apply_design_settings" />
+				</div>
+			</template>
+		</Dialog>
+
+		<!-- Import STEP / CSV Tree Dialog (frappe-ui only) -->
+		<Dialog v-model:open="import_design_open" size="md">
+			<template #title>
+				<h3 class="text-lg font-semibold text-ink-gray-9">{{ __("Import STEP / CSV Design Tree") }}</h3>
+			</template>
+			<div class="space-y-3">
+				<div class="text-2xs text-ink-gray-5">
+					{{ __("CSV columns supported: Level (or Item Number), Part Number, Part Name, Quantity, Description.") }}
+				</div>
+				<div class="flex flex-wrap items-end gap-2">
+					<div class="min-w-0 flex-1">
+						<FormControl
+							type="text"
+							:label="__('STEP (.step, .stp) or CSV File URL')"
+							:placeholder="__('/files/assembly.step or /files/bom.csv')"
+							v-model="import_design_url"
+						/>
+					</div>
+					<Button
+						:label="__('Upload File')"
+						icon-left="lucide-upload"
+						variant="subtle"
+						@click="upload_frappe_file(['.step', '.stp', '.csv'], (url) => (import_design_url = url))"
+					/>
+				</div>
+				<Switch
+					v-model="import_replace_tree"
+					:label="__('Replace existing component tree')"
+					:description="__('Keep Finished Good root and replace child assemblies/materials from the file')"
+				/>
+			</div>
+			<template #actions>
+				<div class="flex justify-end gap-2">
+					<Button :label="__('Cancel')" variant="subtle" @click="import_design_open = false" />
+					<Button :label="__('Import Tree')" variant="solid" :loading="importing_design" :disabled="!import_design_url" @click="run_import_design" />
+				</div>
+			</template>
+		</Dialog>
+
+		<!-- Map / Create Missing Items Dialog (frappe-ui only) -->
+		<Dialog v-model:open="missing_items_open" size="xl">
+			<template #title>
+				<div>
+					<h3 class="text-lg font-semibold text-ink-gray-9">{{ __("Map or Create Missing Items") }}</h3>
+					<p class="mt-0.5 text-xs text-ink-gray-5">{{ __("Link unmapped CAD/CSV nodes to existing ERPNext Items or create them in one click.") }}</p>
+				</div>
+			</template>
+			<div class="space-y-3">
+				<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+					<LinkField v-model="missing_items_group" doctype="Item Group" :label="__('Default Item Group (for new items)')" />
+					<LinkField v-model="missing_items_uom" doctype="UOM" :label="__('Default Stock UOM')" />
+				</div>
+				<div v-if="missing_items_loading" class="py-6 text-center text-xs text-ink-gray-5">{{ __("Matching against ERPNext Items...") }}</div>
+				<div v-else-if="!missing_items_rows.length" class="rounded-5 border border-outline-gray-2 p-6 text-center text-xs text-ink-gray-6">
+					{{ __("Every active node already has an ERPNext Item mapped.") }}
+				</div>
+				<div v-else class="max-h-[52vh] divide-y divide-outline-gray-1 overflow-y-auto rounded-5 border border-outline-gray-2">
+					<div v-for="row in missing_items_rows" :key="row.node_id" class="grid grid-cols-1 gap-2 p-3 sm:grid-cols-[1.2fr_1fr_auto] sm:items-end">
+						<div class="min-w-0">
+							<div class="flex items-center gap-1.5">
+								<span class="truncate text-xs font-semibold text-ink-gray-9">{{ row.node_label }}</span>
+								<Badge theme="gray" size="sm" :label="row.node_type" />
+								<Badge v-if="row.score" :theme="row.score >= 85 ? 'green' : 'amber'" size="sm" :label="`${row.score}% ${row.matched_on}`" />
+							</div>
+							<div v-if="row.description" class="truncate text-2xs text-ink-gray-5">{{ row.description }}</div>
+						</div>
+						<FormControl v-model="row.item_code" type="text" :label="__('Item Code')" :disabled="row.exclude_from_bom" />
+						<div class="flex flex-wrap items-center gap-3 pb-1">
+							<Switch v-model="row.create_new" :label="__('Create if new')" :disabled="row.exclude_from_bom" />
+							<Switch v-model="row.exclude_from_bom" :label="__('Exclude')" />
+						</div>
+					</div>
+				</div>
+			</div>
+			<template #actions>
+				<div class="flex justify-end gap-2">
+					<Button :label="__('Cancel')" variant="subtle" @click="missing_items_open = false" />
+					<Button :label="__('Apply Mappings')" variant="solid" :loading="missing_items_saving" :disabled="!missing_items_rows.length || is_locked" @click="apply_missing_items" />
 				</div>
 			</template>
 		</Dialog>

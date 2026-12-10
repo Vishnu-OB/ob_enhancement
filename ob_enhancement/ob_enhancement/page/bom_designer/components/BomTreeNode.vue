@@ -254,20 +254,31 @@ const rule_chips = computed(() => {
 	if (n.node_type === "Finished Good") {
 		const b = chart.builder?.value || {};
 		if (b.routing) chips.push(b.routing);
+		if (b.track_semi_finished_goods) chips.push(__("Step SFG"));
 		if (b.inspection_required) chips.push(__("Quality check"));
 		if (b.transfer_material_against === "Job Card") chips.push(__("Job Card"));
 		if (b.is_phantom_bom) chips.push(__("Phantom"));
 		if (b.allow_alternative_item) chips.push(__("Alternatives"));
 		if (b.project) chips.push(b.project);
 	} else if (n.node_type === "Sub-BOM") {
+		if (n.exclude_from_bom) chips.push(__("Excluded"));
 		if (n.routing) chips.push(n.routing);
+		if (n.track_semi_finished_goods) chips.push(__("Step SFG"));
 		if (n.is_phantom_bom) chips.push(__("Phantom"));
+		if (n.is_phantom_item) chips.push(__("Phantom item"));
 		if (n.do_not_explode) chips.push(__("Do not explode"));
 		if (n.inspection_required) chips.push(__("Quality check"));
 		if (n.allow_alternative_item) chips.push(__("Alternatives"));
 	} else if (n.node_type === "Raw Material") {
+		if (n.exclude_from_bom) chips.push(__("Excluded"));
+		if (n.include_item_in_manufacturing === 0 || n.include_item_in_manufacturing === false) chips.push(__("Reference only"));
+		if (n.is_phantom_item) chips.push(__("Phantom item"));
 		if (n.allow_alternative_item) chips.push(__("Alternatives"));
 		if (n.sourced_by_supplier) chips.push(__("Supplier provides"));
+	} else if (n.node_type === "Operation") {
+		if (n.fixed_time) chips.push(__("Fixed time"));
+		if (n.is_subcontracted) chips.push(__("Subcontracted"));
+		if (n.finished_good) chips.push(`→ ${n.finished_good}`);
 	}
 	return chips;
 });
@@ -323,6 +334,8 @@ function add_from_op_menu(type) {
 					<div class="truncate text-[11px] text-ink-gray-5">{{ node.workstation || node.workstation_type || __("Operation") }}</div>
 				</div>
 				<div class="flex shrink-0 items-center gap-2 text-[11px] text-ink-gray-5">
+					<Badge v-if="node.fixed_time" theme="gray" variant="subtle" size="sm" :label="__('Fixed')" />
+					<Badge v-if="node.is_subcontracted" theme="violet" variant="subtle" size="sm" :label="__('Sub')" />
 					<span>{{ format_mins(node.time_in_mins) }}</span>
 					<span class="font-medium text-ink-gray-8">{{ chart.format_curr(node.operating_cost || 0) }}</span>
 				</div>

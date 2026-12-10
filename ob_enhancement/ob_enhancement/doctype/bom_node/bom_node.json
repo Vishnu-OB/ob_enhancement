@@ -12,9 +12,14 @@
   "column_break_basic",
   "item_code",
   "item_name",
+  "description",
   "qty",
   "uom",
   "warehouse",
+  "target_warehouse",
+  "include_item_in_manufacturing",
+  "is_phantom_item",
+  "exclude_from_bom",
   "section_break_costing",
   "rate",
   "amount",
@@ -27,11 +32,25 @@
   "section_break_operation",
   "operation",
   "sequence_id",
+  "from_routing",
   "workstation_type",
   "workstation",
   "hour_rate",
   "time_in_mins",
   "operating_cost",
+  "fixed_time",
+  "batch_size",
+  "set_cost_based_on_bom_qty",
+  "is_subcontracted",
+  "quality_inspection_required",
+  "skip_material_transfer",
+  "backflush_from_wip_warehouse",
+  "finished_good",
+  "finished_good_qty",
+  "is_final_finished_good",
+  "source_warehouse",
+  "wip_warehouse",
+  "fg_warehouse",
   "section_break_layout",
   "pos_x",
   "pos_y",
@@ -40,6 +59,11 @@
   "section_break_bom_flags",
   "routing",
   "is_phantom_bom",
+  "is_active",
+  "is_default",
+  "set_rate_based_on_warehouse",
+  "track_semi_finished_goods",
+  "process_loss_percentage",
   "allow_alternative_item",
   "sourced_by_supplier",
   "do_not_explode",
@@ -50,7 +74,11 @@
   "inspection_required",
   "quality_inspection_template",
   "project",
-  "show_in_website"
+  "show_in_website",
+  "website_image",
+  "show_items",
+  "show_operations",
+  "web_long_description"
  ],
  "fields": [
   {
@@ -116,6 +144,35 @@
    "fieldtype": "Link",
    "label": "Warehouse",
    "options": "Warehouse"
+  },
+  {
+   "fieldname": "target_warehouse",
+   "fieldtype": "Link",
+   "label": "Target Warehouse",
+   "options": "Warehouse"
+  },
+  {
+   "fieldname": "description",
+   "fieldtype": "Small Text",
+   "label": "Description"
+  },
+  {
+   "default": "1",
+   "fieldname": "include_item_in_manufacturing",
+   "fieldtype": "Check",
+   "label": "Include Item in Manufacturing"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_phantom_item",
+   "fieldtype": "Check",
+   "label": "Is Phantom Item"
+  },
+  {
+   "default": "0",
+   "fieldname": "exclude_from_bom",
+   "fieldtype": "Check",
+   "label": "Exclude from BOM"
   },
   {
    "fieldname": "section_break_costing",
@@ -218,6 +275,89 @@
    "label": "Operating Cost"
   },
   {
+   "fieldname": "from_routing",
+   "fieldtype": "Data",
+   "label": "From Routing"
+  },
+  {
+   "default": "0",
+   "fieldname": "fixed_time",
+   "fieldtype": "Check",
+   "label": "Fixed Time"
+  },
+  {
+   "default": "1",
+   "fieldname": "batch_size",
+   "fieldtype": "Float",
+   "label": "Batch Size"
+  },
+  {
+   "default": "0",
+   "fieldname": "set_cost_based_on_bom_qty",
+   "fieldtype": "Check",
+   "label": "Set Operating Cost Based on BOM Qty"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_subcontracted",
+   "fieldtype": "Check",
+   "label": "Is Subcontracted"
+  },
+  {
+   "default": "0",
+   "fieldname": "quality_inspection_required",
+   "fieldtype": "Check",
+   "label": "Quality Inspection Required"
+  },
+  {
+   "default": "0",
+   "fieldname": "skip_material_transfer",
+   "fieldtype": "Check",
+   "label": "Skip Material Transfer"
+  },
+  {
+   "default": "0",
+   "fieldname": "backflush_from_wip_warehouse",
+   "fieldtype": "Check",
+   "label": "Backflush Raw Materials from WIP"
+  },
+  {
+   "fieldname": "finished_good",
+   "fieldtype": "Link",
+   "label": "Operation Finished Good",
+   "options": "Item"
+  },
+  {
+   "default": "1",
+   "fieldname": "finished_good_qty",
+   "fieldtype": "Float",
+   "label": "Finished Good Qty"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_final_finished_good",
+   "fieldtype": "Check",
+   "label": "Is Final Finished Good"
+  },
+  {
+   "fieldname": "source_warehouse",
+   "fieldtype": "Link",
+   "label": "Operation Source Warehouse",
+   "options": "Warehouse"
+  },
+  {
+   "fieldname": "wip_warehouse",
+   "fieldtype": "Link",
+   "label": "Operation WIP Warehouse",
+   "options": "Warehouse"
+  },
+  {
+   "fieldname": "fg_warehouse",
+   "fieldtype": "Link",
+   "label": "Operation FG Warehouse",
+   "options": "Warehouse"
+  },
+  {
    "fieldname": "section_break_layout",
    "fieldtype": "Section Break",
    "label": "Canvas Layout"
@@ -263,6 +403,36 @@
    "fieldname": "is_phantom_bom",
    "fieldtype": "Check",
    "label": "Is Phantom BOM"
+  },
+  {
+   "default": "1",
+   "fieldname": "is_active",
+   "fieldtype": "Check",
+   "label": "Is Active"
+  },
+  {
+   "default": "1",
+   "fieldname": "is_default",
+   "fieldtype": "Check",
+   "label": "Is Default"
+  },
+  {
+   "default": "0",
+   "fieldname": "set_rate_based_on_warehouse",
+   "fieldtype": "Check",
+   "label": "Set Rate Based on Warehouse"
+  },
+  {
+   "default": "0",
+   "fieldname": "track_semi_finished_goods",
+   "fieldtype": "Check",
+   "label": "Track Semi-Finished Goods"
+  },
+  {
+   "default": "0",
+   "fieldname": "process_loss_percentage",
+   "fieldtype": "Percent",
+   "label": "Process Loss %"
   },
   {
    "default": "0",
@@ -330,6 +500,32 @@
    "fieldname": "show_in_website",
    "fieldtype": "Check",
    "label": "Show in Website"
+  },
+  {
+   "depends_on": "show_in_website",
+   "fieldname": "website_image",
+   "fieldtype": "Attach Image",
+   "label": "Website Image"
+  },
+  {
+   "default": "0",
+   "depends_on": "show_in_website",
+   "fieldname": "show_items",
+   "fieldtype": "Check",
+   "label": "Show Items"
+  },
+  {
+   "default": "0",
+   "depends_on": "show_in_website",
+   "fieldname": "show_operations",
+   "fieldtype": "Check",
+   "label": "Show Operations"
+  },
+  {
+   "depends_on": "show_in_website",
+   "fieldname": "web_long_description",
+   "fieldtype": "Text Editor",
+   "label": "Website Specifications"
   }
  ],
  "index_web_pages_for_search": 0,

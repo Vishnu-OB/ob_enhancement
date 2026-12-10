@@ -12,6 +12,7 @@
   "column_break_main",
   "company",
   "warehouse",
+  "target_warehouse",
   "currency",
   "buying_price_list",
   "price_list_currency",
@@ -19,19 +20,28 @@
   "rm_cost_as_per",
   "conversion_rate",
   "set_rate_of_sub_assembly_item_based_on_bom",
+  "set_rate_based_on_warehouse",
   "section_break_bom_settings",
   "routing",
   "project",
   "is_phantom_bom",
+  "is_active",
+  "is_default",
+  "track_semi_finished_goods",
   "allow_alternative_item",
   "transfer_material_against",
   "backflush_based_on",
+  "process_loss_percentage",
   "column_break_bom_settings",
   "fg_based_operating_cost",
   "operating_cost_per_bom_quantity",
   "inspection_required",
   "quality_inspection_template",
   "show_in_website",
+  "website_image",
+  "show_items",
+  "show_operations",
+  "web_long_description",
   "section_break_status",
   "status",
   "version",
@@ -92,7 +102,13 @@
   {
    "fieldname": "warehouse",
    "fieldtype": "Link",
-   "label": "Default Warehouse",
+   "label": "Default Source Warehouse",
+   "options": "Warehouse"
+  },
+  {
+   "fieldname": "target_warehouse",
+   "fieldtype": "Link",
+   "label": "Default Target Warehouse",
    "options": "Warehouse"
   },
   {
@@ -146,6 +162,12 @@
    "label": "Set Rate of Sub-Assembly Item Based on BOM"
   },
   {
+   "default": "0",
+   "fieldname": "set_rate_based_on_warehouse",
+   "fieldtype": "Check",
+   "label": "Set Rate Based on Warehouse"
+  },
+  {
    "collapsible": 1,
    "fieldname": "section_break_bom_settings",
    "fieldtype": "Section Break",
@@ -170,6 +192,24 @@
    "label": "Is Phantom BOM"
   },
   {
+   "default": "1",
+   "fieldname": "is_active",
+   "fieldtype": "Check",
+   "label": "Is Active"
+  },
+  {
+   "default": "1",
+   "fieldname": "is_default",
+   "fieldtype": "Check",
+   "label": "Is Default"
+  },
+  {
+   "default": "0",
+   "fieldname": "track_semi_finished_goods",
+   "fieldtype": "Check",
+   "label": "Track Semi-Finished Goods"
+  },
+  {
    "default": "0",
    "fieldname": "allow_alternative_item",
    "fieldtype": "Check",
@@ -187,6 +227,12 @@
    "fieldtype": "Select",
    "label": "Backflush Based On",
    "options": "\nBOM\nMaterial Transferred for Manufacture"
+  },
+  {
+   "default": "0",
+   "fieldname": "process_loss_percentage",
+   "fieldtype": "Percent",
+   "label": "Process Loss %"
   },
   {
    "fieldname": "column_break_bom_settings",
@@ -223,6 +269,32 @@
    "fieldname": "show_in_website",
    "fieldtype": "Check",
    "label": "Show in Website"
+  },
+  {
+   "depends_on": "show_in_website",
+   "fieldname": "website_image",
+   "fieldtype": "Attach Image",
+   "label": "Website Image"
+  },
+  {
+   "default": "0",
+   "depends_on": "show_in_website",
+   "fieldname": "show_items",
+   "fieldtype": "Check",
+   "label": "Show Items"
+  },
+  {
+   "default": "0",
+   "depends_on": "show_in_website",
+   "fieldname": "show_operations",
+   "fieldtype": "Check",
+   "label": "Show Operations"
+  },
+  {
+   "depends_on": "show_in_website",
+   "fieldname": "web_long_description",
+   "fieldtype": "Text Editor",
+   "label": "Website Specifications"
   },
   {
    "fieldname": "section_break_status",
