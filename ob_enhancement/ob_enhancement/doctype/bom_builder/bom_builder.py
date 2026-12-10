@@ -621,6 +621,7 @@ def save_builder_nodes(builder_name, nodes, builder_fields=None):
 		fields_dict = json.loads(builder_fields) if isinstance(builder_fields, str) else builder_fields
 		allowed_builder_fields = (
 			"title",
+			"finished_good",
 			"warehouse",
 			"quantity",
 			"currency",
@@ -639,6 +640,8 @@ def save_builder_nodes(builder_name, nodes, builder_fields=None):
 		for k in allowed_builder_fields:
 			if k in fields_dict:
 				builder.set(k, fields_dict[k])
+		if fields_dict.get("finished_good"):
+			builder.finished_good_name = frappe.get_cached_value("Item", builder.finished_good, "item_name") or builder.finished_good
 
 	nodes_list = json.loads(nodes) if isinstance(nodes, str) else list(nodes or [])
 	builder.set("nodes", [])
@@ -662,6 +665,7 @@ def save_builder_nodes(builder_name, nodes, builder_fields=None):
 				"process_loss_per": flt(n.get("process_loss_per")),
 				"scrap_items_json": n.get("scrap_items_json") or "",
 				"operation": n.get("operation"),
+				"from_routing": n.get("from_routing") or "",
 				"sequence_id": cint(n.get("sequence_id")),
 				"workstation_type": n.get("workstation_type"),
 				"workstation": n.get("workstation"),

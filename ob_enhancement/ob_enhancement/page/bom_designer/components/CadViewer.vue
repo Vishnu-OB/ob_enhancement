@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { Badge, Button, Divider, ItemListRow, Switch, TabButtons, TextInput, Tooltip } from "frappe-ui";
+import { Badge, Button, Dialog, Divider, FormLabel, ItemListRow, Select, Switch, TabButtons, TextInput, Tooltip } from "frappe-ui";
 
 const props = defineProps({
 	builder: { type: Object, default: null },
@@ -49,6 +49,25 @@ const VIEW_MODES = [
 	{ value: "3d", label: __("Full 3D"), icon: "lucide-maximize-2" },
 ];
 
+const UNLINKED = "__unlinked__";
+const CAD_STOPWORDS = new Set([
+	"part", "mesh", "solid", "body", "obj", "stp", "step", "glb", "stl",
+	"outer", "inner", "top", "bottom", "base", "main", "side",
+	"left", "right", "front", "rear", "back", "upper", "lower",
+	"pull", "tab", "assy", "assembly", "group",
+]);
+const AUTO_TYPE_RANK = {
+	"Raw Material": 4,
+	"Sub-BOM": 3,
+	"Co-Product": 2,
+	"Additional Finished Good": 2,
+};
+
+const link_dialog_open = ref(false);
+const link_target_part = ref("");
+const link_target_node = ref("");
+const link_saving = ref(false);
+
 const manual_mapping = computed(() => {
 	try {
 		return props.builder?.cad_mapping_json ? JSON.parse(props.builder.cad_mapping_json) : {};
@@ -57,10 +76,16 @@ const manual_mapping = computed(() => {
 	}
 });
 
+const has_manual_links = computed(() => Object.keys(manual_mapping.value).length > 0);
+
 const file_display_name = computed(() => {
 	const url = props.builder?.cad_file || "";
 	return url ? decodeURIComponent(url.split("/").pop() || url) : "";
 });
+
+function singularize(tok) {
+	return tok.length > 3 && tok.endsWith("s") && !tok.endsWith("ss") ? tok.slice(0, -1) : tok;
+}
 
 function tokenize(str) {
 	return String(str || "")
@@ -68,33 +93,93 @@ function tokenize(str) {
 		.replace(/[^a-z0-9]+/g, " ")
 		.trim()
 		.split(/\s+/)
-		.filter((t) => t.length >= 2);
+		.filter((t) => t.length >= 2)
+		.map(singularize);
 }
 
-function auto_match_node(part_name) {
-	const p_low = String(part_name || "").toLowerCase();
-	const p_tokens = new Set(tokenize(part_name));
-	if (!p_tokens.size) return { node: null, score: 0 };
+function norm_alnum(str) {
+	return String(str || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
 
+function token_match_weight(pt, n_set) {
+	if (n_set.has(pt)) return 1;
+	if (pt.length >= 4) {
+		for (const nt of n_set) {
+			if (nt.length >= 4 && (nt.startsWith(pt) || pt.startsWith(nt))) return 0.85;
+		}
+	}
+	return 0;
+}
+
+const auto_index = computed(() => {
+	const cands = props.nodes.filter((n) => AUTO_TYPE_RANK[n.node_type]);
+	const df = new Map();
+	const token_sets = new Map();
+	for (const n of cands) {
+		const ts = new Set(tokenize([n.item_code, n.item_name, n.node_label].filter(Boolean).join(" ")));
+		token_sets.set(n.node_id, ts);
+		for (const t of ts) df.set(t, (df.get(t) || 0) + 1);
+	}
+	return { cands, df, token_sets };
+});
+
+function auto_match_node(part_name) {
+	let target = String(part_name || "");
+	if (
+		parts.value.length === 1 &&
+		/^(part|mesh|solid)(?:[_\s-]?\d+)?$/i.test(target.trim()) &&
+		file_display_name.value
+	) {
+		target = file_display_name.value.replace(/\.[^.]+$/, "");
+	}
+	const p_norm = norm_alnum(target);
+	const p_tokens = new Set(tokenize(target));
+	if (!p_tokens.size) return { node: null, score: 0 };
+	const core = [...p_tokens].filter((t) => !CAD_STOPWORDS.has(t));
+	const p_core = core.length ? core : [...p_tokens];
+
+	const { cands, df, token_sets } = auto_index.value;
 	let best = null;
 	let best_score = 0;
-	for (const n of props.nodes) {
-		if (n.node_type === "Finished Good") continue;
-		const code = String(n.item_code || "").toLowerCase();
-		if (code && (p_low.includes(code) || code.includes(p_low))) {
-			return { node: n, score: 98 };
+	let best_rank = -1;
+
+	for (const n of cands) {
+		const n_tokens = token_sets.get(n.node_id);
+		if (!n_tokens?.size) continue;
+		const code_norm = norm_alnum(n.item_code);
+		const name_norm = norm_alnum(n.item_name || n.node_label);
+		let score = 0;
+		if (p_norm && (p_norm === code_norm || p_norm === name_norm)) {
+			score = 100;
+		} else {
+			const code_tokens = tokenize(n.item_code);
+			if (code_tokens.length && code_norm.length >= 3 && code_tokens.every((ct) => p_tokens.has(ct))) {
+				score = 95;
+			} else {
+				const matched = [];
+				for (const pt of p_core) {
+					const m = token_match_weight(pt, n_tokens);
+					if (m > 0) matched.push([pt, m]);
+				}
+				if (matched.length) {
+					const hit_sum = matched.reduce((s, [, m]) => s + m, 0);
+					const denom = Math.max(1, Math.min(p_core.length, n_tokens.size));
+					const cov = Math.min(1, hit_sum / denom);
+					const rare_bonus =
+						matched.reduce((s, [pt]) => s + 1 / Math.max(1, df.get(pt) || 1), 0) / matched.length;
+					score = Math.min(94, Math.round(cov * 80 + rare_bonus * 12));
+					// Prevent a single ambiguous shared token (e.g. product prefix) from auto-linking
+					if (matched.length === 1 && p_core.length > 1 && (df.get(matched[0][0]) || 1) > 1) {
+						score = Math.min(score, 44);
+					}
+				}
+			}
 		}
-		const n_tokens = tokenize([n.item_code, n.item_name, n.node_label, n.operation].filter(Boolean).join(" "));
-		if (!n_tokens.length) continue;
-		let hits = 0;
-		for (const t of n_tokens) {
-			if (p_tokens.has(t)) hits++;
-		}
-		if (!hits) continue;
-		const score = Math.min(95, Math.round((hits / Math.max(1, Math.min(p_tokens.size, n_tokens.length))) * 88));
-		if (score > best_score) {
+		const rank = AUTO_TYPE_RANK[n.node_type] || 0;
+		if (score > best_score || (score === best_score && rank > best_rank)) {
 			best_score = score;
 			best = n;
+			best_rank = rank;
 		}
 	}
 	return best_score >= 45 ? { node: best, score: best_score } : { node: null, score: 0 };
@@ -104,6 +189,9 @@ const resolved_parts = computed(() => {
 	const map = manual_mapping.value;
 	return parts.value.map((p) => {
 		const explicit_id = map[p.name];
+		if (explicit_id === UNLINKED) {
+			return { ...p, linked_node: null, score: 0, is_manual: true };
+		}
 		const explicit_node = explicit_id ? props.nodesById[explicit_id] : null;
 		if (explicit_node) {
 			return { ...p, linked_node: explicit_node, score: 100, is_manual: true };
@@ -207,14 +295,22 @@ const unlinked_bom_nodes = computed(() => {
 	);
 });
 
-async function persist_cad(cad_file = undefined, mapping = undefined) {
-	if (!props.builder?.name) return;
-	const res = await frappe.xcall(`${API}.update_cad_settings`, {
-		builder_name: props.builder.name,
-		cad_file,
-		cad_mapping_json: mapping !== undefined ? JSON.stringify(mapping) : undefined,
-	});
-	if (res) emit("cad-updated", res);
+let persist_queue = Promise.resolve();
+
+function persist_cad(cad_file = undefined, mapping = undefined) {
+	if (!props.builder?.name) return Promise.resolve();
+	const run = async () => {
+		const res = await frappe.xcall(`${API}.update_cad_settings`, {
+			builder_name: props.builder.name,
+			cad_file,
+			cad_mapping_json: mapping !== undefined ? JSON.stringify(mapping) : undefined,
+		});
+		if (res) emit("cad-updated", res);
+		return res;
+	};
+	const next = persist_queue.then(run, run);
+	persist_queue = next.catch(() => {});
+	return next;
 }
 
 function open_cad_uploader() {
@@ -243,6 +339,12 @@ async function clear_cad_file() {
 	parts.value = [];
 }
 
+const link_dialog_options = computed(() => [
+	{ label: __("Auto-match (automatic)"), value: "" },
+	{ label: __("Unlinked (do not auto-link)"), value: UNLINKED },
+	...linkable_nodes.value,
+]);
+
 async function link_part_to_node(part_name, node_id) {
 	if (props.isLocked) return;
 	const next = { ...manual_mapping.value };
@@ -251,26 +353,29 @@ async function link_part_to_node(part_name, node_id) {
 	await persist_cad(undefined, next);
 }
 
+async function reset_auto_links() {
+	if (props.isLocked || !has_manual_links.value) return;
+	await persist_cad(undefined, {});
+	frappe.show_alert({ message: __("Reset 3D part links to auto-match"), indicator: "green" });
+}
+
 function prompt_link_part(part) {
 	if (props.isLocked) return;
-	const d = new frappe.ui.Dialog({
-		title: __("Link 3D Part: {0}", [part.name]),
-		fields: [
-			{
-				fieldtype: "Select",
-				fieldname: "node_id",
-				label: __("BOM Node"),
-				options: [{ label: __("(Auto / Unlinked)"), value: "" }, ...linkable_nodes.value],
-				default: manual_mapping.value[part.name] || part.linked_node?.node_id || "",
-			},
-		],
-		primary_action_label: __("Save Link"),
-		primary_action: async (vals) => {
-			d.hide();
-			await link_part_to_node(part.name, vals.node_id || "");
-		},
-	});
-	d.show();
+	link_target_part.value = part.name;
+	const manual_id = manual_mapping.value[part.name];
+	link_target_node.value = manual_id !== undefined ? manual_id : part.linked_node?.node_id || "";
+	link_dialog_open.value = true;
+}
+
+async function save_link_dialog() {
+	if (!link_target_part.value || props.isLocked) return;
+	link_saving.value = true;
+	try {
+		await link_part_to_node(link_target_part.value, link_target_node.value || "");
+		link_dialog_open.value = false;
+	} finally {
+		link_saving.value = false;
+	}
 }
 
 function toggle_part_visibility(part_id) {
@@ -460,7 +565,12 @@ onBeforeUnmount(() => destroy_viewer());
 				<div class="space-y-1.5 border-b border-outline-gray-1 p-2">
 					<div class="flex items-center justify-between text-xs font-semibold text-ink-gray-9">
 						<span>{{ __("Parts in Model") }} ({{ parts.length }})</span>
-						<Button size="sm" variant="ghost" icon="lucide-x" class="!size-5 !p-0" @click="parts_tree_open = false" />
+						<div class="flex items-center gap-0.5">
+							<Tooltip v-if="has_manual_links && !isLocked" :text="__('Reset manual links to auto-match')">
+								<Button size="sm" variant="ghost" icon="lucide-wand-sparkles" class="!size-5 !p-0" @click="reset_auto_links" />
+							</Tooltip>
+							<Button size="sm" variant="ghost" icon="lucide-x" class="!size-5 !p-0" @click="parts_tree_open = false" />
+						</div>
 					</div>
 					<TextInput v-model="part_search" type="search" size="sm" :placeholder="__('Find part...')" />
 				</div>
@@ -489,7 +599,9 @@ onBeforeUnmount(() => destroy_viewer());
 							</template>
 							<template #suffix>
 								<div class="flex items-center gap-0.5" @click.stop>
-									<Badge v-if="p.linked_node" :theme="p.score >= 90 ? 'green' : 'amber'" size="sm" :label="`${p.score}%`" />
+									<Tooltip v-if="p.linked_node" :text="p.is_manual ? __('Manual link') : __('Auto-linked ({0}%)', [p.score])">
+										<Badge :theme="p.is_manual ? 'blue' : p.score >= 85 ? 'green' : 'amber'" size="sm" :label="p.is_manual ? __('Manual') : `${p.score}%`" />
+									</Tooltip>
 									<Button
 										icon="lucide-link"
 										variant="ghost"
@@ -679,5 +791,23 @@ onBeforeUnmount(() => destroy_viewer());
 				</template>
 			</div>
 		</div>
+
+		<Dialog
+			v-model="link_dialog_open"
+			:options="{ title: __('Link 3D Part: {0}', [link_target_part]), size: 'sm' }"
+		>
+			<template #body-content>
+				<div class="space-y-1.5">
+					<FormLabel :label="__('BOM Node')" />
+					<Select v-model="link_target_node" :options="link_dialog_options" />
+				</div>
+			</template>
+			<template #actions>
+				<div class="flex justify-end gap-2">
+					<Button :label="__('Cancel')" variant="subtle" @click="link_dialog_open = false" />
+					<Button :label="__('Save Link')" variant="solid" :loading="link_saving" @click="save_link_dialog" />
+				</div>
+			</template>
+		</Dialog>
 	</aside>
 </template>

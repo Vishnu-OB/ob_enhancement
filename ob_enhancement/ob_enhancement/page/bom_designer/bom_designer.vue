@@ -418,14 +418,15 @@ const cad_parts_for_selected = computed(() => {
 		if (n.node_type === "Finished Good") return cad_resolved_parts.value;
 		return cad_resolved_parts.value.filter(
 			(p) =>
-				p.linked_node?.node_id === n.node_id ||
-				(n.item_code && p.linked_node?.item_code === n.item_code),
+				p.linked_node &&
+				nodes_by_id.value[p.linked_node.node_id] &&
+				(p.linked_node.node_id === n.node_id || (n.item_code && p.linked_node.item_code === n.item_code)),
 		);
 	}
 	try {
 		const map = builder.value?.cad_mapping_json ? JSON.parse(builder.value.cad_mapping_json) : {};
 		return Object.entries(map)
-			.filter(([, nid]) => n.node_type === "Finished Good" || nid === n.node_id)
+			.filter(([, nid]) => nid && nid !== "__unlinked__" && (n.node_type === "Finished Good" || nid === n.node_id))
 			.map(([name]) => ({ id: name, name, score: 100 }));
 	} catch (_) {
 		return [];
@@ -1002,6 +1003,26 @@ async function load_version_history(name) {
 	} catch (_) {
 		version_history.value = [];
 	}
+}
+
+async function refresh_builder_state(name = builder_name.value) {
+	if (!name) return;
+	const res = await frappe.xcall(`${API}.get_enriched_graph`, { builder_name: name });
+	if (!res) return;
+	builder.value = res.builder;
+	nodes.value = res.nodes || [];
+	consolidated.value = res.consolidated_materials || [];
+	node_seq = nodes.value.length + 1;
+	dirty.value = false;
+	for (const n of nodes.value) {
+		if (!n.is_collapsed) expanded.add(n.node_id);
+	}
+	if (!selected_id.value || !nodes_by_id.value[selected_id.value]) {
+		selected_id.value = root_node.value?.node_id || null;
+	}
+	manual_price_enabled.value = Number(selected_node.value?.rate) > 0;
+	last_stable_snapshot = take_snapshot();
+	load_version_history(name);
 }
 
 async function load_builder(name) {
@@ -1615,79 +1636,112 @@ const settings_summaries = computed(() => {
 	};
 });
 
+let active_save_promise = null;
+
 async function save_design(alert_msg = null) {
-	if (!builder_name.value || is_locked.value || saving.value) return;
-	saving.value = true;
-	try {
-		const b = builder.value || {};
-		const safe_qty = Number(b.quantity) > 0 ? Number(b.quantity) : 1;
-		b.quantity = safe_qty;
-		if (root_node.value) root_node.value.qty = safe_qty;
+	if (!builder_name.value || is_locked.value) return;
+	if (active_save_promise) return active_save_promise;
 
-		const clean_nodes = (nodes.value || []).map((n) => ({
-			...n,
-			qty: n.node_type === "Operation" ? 0 : Number(n.qty) || 0,
-			rate: Number(n.rate) || 0,
-			sequence_id: Number(n.sequence_id) || 0,
-			hour_rate: Number(n.hour_rate) || 0,
-			time_in_mins: Number(n.time_in_mins) || 0,
-			operating_cost: Number(n.operating_cost) || 0,
-			cost_allocation_per: Number(n.cost_allocation_per) || 0,
-			process_loss_per: Number(n.process_loss_per) || 0,
-			operating_cost_per_bom_quantity: Number(n.operating_cost_per_bom_quantity) || 0,
-			is_collapsed: n.is_collapsed ? 1 : 0,
-			is_expanded_details: n.is_expanded_details ? 1 : 0,
-		}));
+	const run = async () => {
+		saving.value = true;
+		let needs_followup = false;
+		try {
+			const started_snap = JSON.stringify(take_snapshot());
+			const b = builder.value || {};
+			const safe_qty = Number(b.quantity) > 0 ? Number(b.quantity) : 1;
+			b.quantity = safe_qty;
+			if (root_node.value) {
+				root_node.value.qty = safe_qty;
+				if (root_node.value.item_code) b.finished_good = root_node.value.item_code;
+				if (b.warehouse) root_node.value.warehouse = b.warehouse;
+			}
 
-		const builder_fields = {
-			warehouse: b.warehouse || "",
-			quantity: safe_qty,
-			currency: b.currency || "",
-			conversion_rate: Number(b.conversion_rate) || 1,
-			rm_cost_as_per: b.rm_cost_as_per || "Valuation Rate",
-			buying_price_list: b.buying_price_list || "",
-			price_list_currency: b.price_list_currency || "",
-			plc_conversion_rate: Number(b.plc_conversion_rate) || 1,
-			set_rate_of_sub_assembly_item_based_on_bom: b.set_rate_of_sub_assembly_item_based_on_bom ? 1 : 0,
-			routing: b.routing || "",
-			project: b.project || "",
-			is_phantom_bom: b.is_phantom_bom ? 1 : 0,
-			allow_alternative_item: b.allow_alternative_item ? 1 : 0,
-			transfer_material_against: b.transfer_material_against || "Work Order",
-			backflush_based_on: b.backflush_based_on || "",
-			fg_based_operating_cost: b.fg_based_operating_cost ? 1 : 0,
-			operating_cost_per_bom_quantity: Number(b.operating_cost_per_bom_quantity) || 0,
-			inspection_required: b.inspection_required ? 1 : 0,
-			quality_inspection_template: b.quality_inspection_template || "",
-			show_in_website: b.show_in_website ? 1 : 0,
-			allow_shortage_override: b.allow_shortage_override ? 1 : 0,
-			notes: b.notes || "",
-			cad_file: b.cad_file || "",
-			cad_mapping_json: b.cad_mapping_json || "",
-		};
-		const res = await frappe.xcall(`${API}.save_builder_nodes`, {
-			builder_name: builder_name.value,
-			nodes: JSON.stringify(clean_nodes),
-			builder_fields: JSON.stringify(builder_fields),
-		});
-		if (res) {
-			builder.value = res.builder;
-			nodes.value = res.nodes || [];
-			consolidated.value = res.consolidated_materials || [];
-			dirty.value = false;
-			last_stable_snapshot = take_snapshot();
-			load_version_history(builder_name.value);
-			const msg = typeof alert_msg === "string" && alert_msg ? alert_msg : __("Design saved");
-			frappe.show_alert({ message: msg, indicator: "green" });
+			const clean_nodes = (nodes.value || []).map((n) => ({
+				...n,
+				parent_node: n.parent_node || "",
+				item_code: n.item_code || "",
+				uom: n.uom || "",
+				warehouse: n.warehouse || "",
+				operation: n.operation || "",
+				from_routing: n.from_routing || "",
+				qty: n.node_type === "Operation" ? 0 : Number(n.qty) || 0,
+				rate: Number(n.rate) || 0,
+				sequence_id: Number(n.sequence_id) || 0,
+				hour_rate: Number(n.hour_rate) || 0,
+				time_in_mins: Number(n.time_in_mins) || 0,
+				operating_cost: Number(n.operating_cost) || 0,
+				cost_allocation_per: Number(n.cost_allocation_per) || 0,
+				process_loss_per: Number(n.process_loss_per) || 0,
+				operating_cost_per_bom_quantity: Number(n.operating_cost_per_bom_quantity) || 0,
+				is_collapsed: n.is_collapsed ? 1 : 0,
+				is_expanded_details: n.is_expanded_details ? 1 : 0,
+			}));
+
+			const builder_fields = {
+				finished_good: b.finished_good || "",
+				warehouse: b.warehouse || "",
+				quantity: safe_qty,
+				currency: b.currency || "",
+				conversion_rate: Number(b.conversion_rate) || 1,
+				rm_cost_as_per: b.rm_cost_as_per || "Valuation Rate",
+				buying_price_list: b.buying_price_list || "",
+				price_list_currency: b.price_list_currency || "",
+				plc_conversion_rate: Number(b.plc_conversion_rate) || 1,
+				set_rate_of_sub_assembly_item_based_on_bom: b.set_rate_of_sub_assembly_item_based_on_bom ? 1 : 0,
+				routing: b.routing || "",
+				project: b.project || "",
+				is_phantom_bom: b.is_phantom_bom ? 1 : 0,
+				allow_alternative_item: b.allow_alternative_item ? 1 : 0,
+				transfer_material_against: b.transfer_material_against || "Work Order",
+				backflush_based_on: b.backflush_based_on || "",
+				fg_based_operating_cost: b.fg_based_operating_cost ? 1 : 0,
+				operating_cost_per_bom_quantity: Number(b.operating_cost_per_bom_quantity) || 0,
+				inspection_required: b.inspection_required ? 1 : 0,
+				quality_inspection_template: b.quality_inspection_template || "",
+				show_in_website: b.show_in_website ? 1 : 0,
+				allow_shortage_override: b.allow_shortage_override ? 1 : 0,
+				notes: b.notes || "",
+				cad_file: b.cad_file || "",
+				cad_mapping_json: b.cad_mapping_json || "",
+			};
+			const res = await frappe.xcall(`${API}.save_builder_nodes`, {
+				builder_name: builder_name.value,
+				nodes: JSON.stringify(clean_nodes),
+				builder_fields: JSON.stringify(builder_fields),
+			});
+			if (res) {
+				const edited_mid_flight = JSON.stringify(take_snapshot()) !== started_snap;
+				if (edited_mid_flight) {
+					dirty.value = true;
+					needs_followup = true;
+				} else {
+					builder.value = res.builder;
+					nodes.value = res.nodes || [];
+					consolidated.value = res.consolidated_materials || [];
+					dirty.value = false;
+					if (res.builder?.status === "Draft") last_validation.value = null;
+					last_stable_snapshot = take_snapshot();
+					load_version_history(builder_name.value);
+					const msg = typeof alert_msg === "string" && alert_msg ? alert_msg : __("Design saved");
+					frappe.show_alert({ message: msg, indicator: "green" });
+				}
+			}
+		} finally {
+			saving.value = false;
+			active_save_promise = null;
 		}
-	} finally {
-		saving.value = false;
-	}
+		if (needs_followup) {
+			return save_design(alert_msg);
+		}
+	};
+
+	active_save_promise = run();
+	return active_save_promise;
 }
 
 async function validate_design() {
 	if (!builder_name.value || is_locked.value) return;
-	if (dirty.value) await save_design();
+	if (dirty.value || active_save_promise) await save_design();
 	const res = await frappe.xcall(`${API}.validate_design`, { builder_name: builder_name.value });
 	if (!res) return;
 	last_validation.value = res;
@@ -1702,12 +1756,12 @@ async function validate_design() {
 	} else {
 		frappe.show_alert({ message: __("Design validated successfully"), indicator: "green" });
 	}
-	await load_builder(builder_name.value);
+	await refresh_builder_state(builder_name.value);
 }
 
 async function approve_design() {
 	if (!builder_name.value || is_locked.value) return;
-	if (dirty.value) await save_design();
+	if (dirty.value || active_save_promise) await save_design();
 	const res = await frappe.xcall(`${API}.approve_design`, { builder_name: builder_name.value });
 	if (res?.builder) {
 		builder.value = res.builder;
@@ -1748,7 +1802,7 @@ function generate_boms(submit = false) {
 		? __("Generate and SUBMIT standard ERPNext BOM documents in the background? Old superseded BOMs will be deactivated.")
 		: __("Generate standard ERPNext BOM documents in the background? Unchanged BOMs will be reused.");
 	frappe.confirm(msg, async () => {
-		if (dirty.value) await save_design();
+		if (dirty.value || active_save_promise) await save_design();
 		const res = await frappe.xcall(`${API}.generate_boms`, {
 			builder_name: builder_name.value,
 			submit_boms: submit ? 1 : 0,
@@ -2068,7 +2122,8 @@ function on_keydown(e) {
 	const key = e.key?.toLowerCase();
 	if (key === "s") {
 		e.preventDefault();
-		save_design();
+		if (dirty.value || active_save_promise) save_design();
+		else frappe.show_alert({ message: __("All changes already saved"), indicator: "green" });
 		return;
 	}
 	const tag = e.target?.tagName?.toUpperCase();
