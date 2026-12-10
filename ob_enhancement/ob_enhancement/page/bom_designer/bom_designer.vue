@@ -2516,7 +2516,7 @@ onBeforeUnmount(() => {
 			</div>
 
 			<!-- Left Palette -->
-			<aside v-else class="relative flex min-h-0 w-64 shrink-0 flex-col overflow-hidden border-e border-outline-gray-2 bg-surface-base">
+			<aside v-else class="relative flex min-h-0 w-64 shrink-0 flex-col border-e border-outline-gray-2 bg-surface-base">
 				<div class="absolute -end-3.5 top-1/2 z-20 -translate-y-1/2">
 					<Button
 						icon="lucide-chevrons-left"
@@ -2527,7 +2527,8 @@ onBeforeUnmount(() => {
 						@click="left_open = false"
 					/>
 				</div>
-				<div class="flex items-center justify-between border-b border-outline-gray-2 px-3 py-2">
+				<div class="flex min-h-0 flex-1 flex-col overflow-hidden">
+				<div class="flex shrink-0 items-center justify-between border-b border-outline-gray-2 px-3 py-2">
 					<span class="text-xs font-semibold text-ink-gray-9">{{ __("Add to design") }}</span>
 					<div class="flex items-center gap-1">
 						<Tooltip v-if="!is_locked" :text="__('New item / operation')">
@@ -2581,6 +2582,7 @@ onBeforeUnmount(() => {
 							<Badge :theme="entry.badge_theme" size="sm" :label="entry.badge" />
 						</template>
 					</ItemListRow>
+				</div>
 				</div>
 			</aside>
 
@@ -2658,7 +2660,7 @@ onBeforeUnmount(() => {
 			</div>
 
 			<!-- Right Inspector Panel (HTML-inspired, 100% frappe-ui) -->
-			<aside v-else class="relative flex min-h-0 w-80 shrink-0 flex-col overflow-hidden border-s border-outline-gray-2 bg-surface-base xl:w-[340px]">
+			<aside v-else class="relative flex min-h-0 w-80 shrink-0 flex-col border-s border-outline-gray-2 bg-surface-base xl:w-[340px]">
 				<div class="absolute -start-3.5 top-1/2 z-20 -translate-y-1/2">
 					<Button
 						icon="lucide-chevrons-right"
@@ -2670,6 +2672,7 @@ onBeforeUnmount(() => {
 					/>
 				</div>
 
+				<div class="flex min-h-0 flex-1 flex-col overflow-hidden">
 				<div v-if="!selected_node" class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
 					<div class="rounded-full bg-surface-gray-2 p-3 text-ink-gray-5">
 						<span class="lucide-mouse-pointer-click size-5" aria-hidden="true" />
@@ -3817,6 +3820,7 @@ onBeforeUnmount(() => {
 						/>
 					</div>
 				</template>
+				</div>
 			</aside>
 		</div>
 
