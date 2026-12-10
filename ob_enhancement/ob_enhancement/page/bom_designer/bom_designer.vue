@@ -777,6 +777,43 @@ const filtered_consolidated = computed(() => {
 	});
 });
 
+function list_col_width(values, header_label = "", min_px = 80) {
+	const max_len = Math.max(
+		String(header_label || "").length,
+		...values.map((v) => String(v ?? "").length),
+	);
+	return `${Math.max(min_px, max_len * 8 + 16)}px`;
+}
+
+const materials_list_columns = computed(() => {
+	const rows = filtered_consolidated.value;
+	return [
+		"minmax(180px,1.5fr)",
+		"minmax(130px,1.2fr)",
+		list_col_width(rows.map((m) => `${m.required_qty} ${m.stock_uom || ""}`), __("Needed"), 84),
+		list_col_width(rows.map((m) => (m.is_stock_item === 0 ? "—" : m.net_available_stock)), __("In stock"), 76),
+		list_col_width(rows.map((m) => (m.shortage_qty > 0 && m.is_stock_item !== 0 ? `${m.shortage_qty} ${m.stock_uom || ""}` : 0)), __("Short"), 80),
+		list_col_width(rows.map((m) => format_curr(m.unit_price)), __("Rate"), 88),
+		list_col_width(rows.map((m) => format_curr(m.total_amount)), __("Amount"), 96),
+		"5.5rem",
+		"5.5rem",
+	];
+});
+
+const cost_list_columns = computed(() => {
+	const rows = cost_breakdown.value.rows;
+	return [
+		"minmax(180px,1.4fr)",
+		list_col_width(rows.map((r) => `${r.qty} ${r.uom || ""}`), __("Qty"), 72),
+		list_col_width(rows.map((r) => format_curr(r.materials_cost)), __("Materials"), 92),
+		list_col_width(rows.map((r) => format_curr(r.operating_cost)), __("Operations"), 92),
+		list_col_width(rows.map((r) => (r.recovered_cost ? `-${format_curr(r.recovered_cost)}` : "—")), __("Recovered"), 92),
+		list_col_width(rows.map((r) => format_curr(r.total_cost)), __("Total"), 96),
+		list_col_width(rows.map((r) => format_curr(r.unit_cost)), __("Per unit"), 92),
+		"6.5rem",
+	];
+});
+
 const consolidated_total_amount = computed(() =>
 	filtered_consolidated.value.reduce((s, m) => s + (Number(m.total_amount) || 0), 0),
 );
@@ -918,23 +955,6 @@ const builder_options = computed(() =>
 		value: b.name,
 	})),
 );
-
-const builder_dropdown_options = computed(() => [
-	{
-		group: __("Recent Designs"),
-		options: builders.value.slice(0, 15).map((b) => ({
-			label: b.title || b.finished_good || b.name,
-			description: `${b.name} · Rev ${b.version || 1} · ${b.status || "Draft"}`,
-			selected: b.name === builder_name.value,
-			onClick: () => on_select_builder(b.name),
-		})),
-	},
-	{
-		group: __("Actions"),
-		hideLabel: true,
-		options: [{ label: __("New BOM Design"), icon: "lucide-plus", onClick: () => open_new_dialog() }],
-	},
-]);
 
 function format_curr(val) {
 	return window.format_currency ? window.format_currency(val || 0, builder.value?.currency) : `${val || 0}`;
@@ -2100,8 +2120,9 @@ function start_bottom_resize(e) {
 function on_bottom_resize(e) {
 	if (!resizing_bottom) return;
 	const delta = resize_start_y - e.clientY;
+	const max_h = Math.max(160, Math.min(440, (root_el.value?.clientHeight || 620) - 200));
 	bottom_maximized.value = false;
-	bottom_height.value = Math.min(440, Math.max(140, resize_start_h + delta));
+	bottom_height.value = Math.min(max_h, Math.max(140, resize_start_h + delta));
 }
 
 function stop_bottom_resize() {
@@ -2112,8 +2133,9 @@ function stop_bottom_resize() {
 
 function toggle_bottom_maximize() {
 	if (!bottom_open.value) bottom_open.value = true;
+	const max_h = Math.max(180, Math.min(360, (root_el.value?.clientHeight || 620) - 200));
 	bottom_maximized.value = !bottom_maximized.value;
-	bottom_height.value = bottom_maximized.value ? 360 : 210;
+	bottom_height.value = bottom_maximized.value ? max_h : 210;
 }
 
 // Keyboard shortcuts for Undo / Redo / Save
@@ -2181,8 +2203,22 @@ function on_window_focus() {
 	load_builders();
 }
 
+function get_desk_page_head() {
+	const host = root_el.value?.getRootNode?.()?.host;
+	const container = root_el.value?.closest?.(".page-container") || host?.closest?.(".page-container");
+	return (
+		container?.querySelector(".page-head") ||
+		document.querySelector('#page-bom-designer .page-head, [data-page-route="bom-designer"] .page-head')
+	);
+}
+
 onMounted(async () => {
 	emit("title", __("BOM Designer"));
+	const page_head = get_desk_page_head();
+	if (page_head) {
+		page_head.classList.add("hide");
+		page_head.style.setProperty("display", "none", "important");
+	}
 	window.addEventListener("focus", on_window_focus);
 	window.addEventListener("keydown", on_keydown);
 	frappe.realtime?.on("bom_builder_generation", on_generation_event);
@@ -2195,6 +2231,11 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+	const page_head = get_desk_page_head();
+	if (page_head) {
+		page_head.classList.remove("hide");
+		page_head.style.removeProperty("display");
+	}
 	window.removeEventListener("focus", on_window_focus);
 	window.removeEventListener("keydown", on_keydown);
 	window.removeEventListener("pointermove", on_pointer_move);
@@ -2207,21 +2248,23 @@ onBeforeUnmount(() => {
 <template>
 	<div
 		ref="root_el"
-		class="relative flex h-full min-h-[520px] flex-col overflow-hidden rounded-5 border border-outline-gray-2 bg-surface-base text-ink-gray-8"
+		class="relative flex h-full flex-col overflow-hidden rounded-5 border border-outline-gray-2 bg-surface-base text-ink-gray-8"
 	>
 		<!-- Top Header Bar -->
 		<header class="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-outline-gray-2 bg-surface-base px-4">
 			<div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-				<Dropdown :options="builder_dropdown_options">
-					<Button variant="ghost" size="sm" icon-right="lucide-chevrons-up-down" class="min-w-0 max-w-[280px] justify-start">
-						<span class="truncate text-sm font-semibold text-ink-gray-9">
-							{{ builder?.title || builder?.finished_good || __("Select Design") }}
-						</span>
-						<span v-if="builder?.name" class="ms-1.5 hidden shrink-0 text-xs font-normal text-ink-gray-5 sm:inline">
-							· {{ builder.name }}
-						</span>
-					</Button>
-				</Dropdown>
+				<span v-if="builder" class="hidden shrink-0 text-sm font-semibold text-ink-gray-7 md:inline whitespace-nowrap">
+					{{ __("BOM Designer") }}
+				</span>
+				<Divider v-if="builder" orientation="vertical" class="hidden !h-4 md:block" />
+				<div class="flex min-w-0 items-center gap-1.5">
+					<span class="truncate text-sm font-semibold text-ink-gray-9">
+						{{ builder?.title || builder?.finished_good || __("BOM Designer") }}
+					</span>
+					<span v-if="builder?.name" class="hidden shrink-0 text-xs font-normal text-ink-gray-5 sm:inline whitespace-nowrap">
+						· {{ builder.name }}
+					</span>
+				</div>
 
 				<Badge v-if="builder" theme="gray" size="sm" :label="`Rev ${builder.version || 1}`" class="shrink-0">
 					<template #prefix>
@@ -2459,7 +2502,7 @@ onBeforeUnmount(() => {
 		</section>
 
 		<!-- 3-Panel Workspace Body -->
-		<div class="relative flex min-h-0 flex-1">
+		<div class="relative flex min-h-0 flex-1 overflow-hidden">
 			<!-- Left Collapsed Button -->
 			<div v-if="!left_open" class="absolute start-2 top-1/2 z-20 -translate-y-1/2">
 				<Button
@@ -2473,7 +2516,7 @@ onBeforeUnmount(() => {
 			</div>
 
 			<!-- Left Palette -->
-			<aside v-else class="relative flex w-64 shrink-0 flex-col border-e border-outline-gray-2 bg-surface-base">
+			<aside v-else class="relative flex min-h-0 w-64 shrink-0 flex-col overflow-hidden border-e border-outline-gray-2 bg-surface-base">
 				<div class="absolute -end-3.5 top-1/2 z-20 -translate-y-1/2">
 					<Button
 						icon="lucide-chevrons-left"
@@ -2542,8 +2585,8 @@ onBeforeUnmount(() => {
 			</aside>
 
 			<!-- Center Canvas + 3D Split -->
-			<div class="relative flex min-w-0 flex-1">
-				<div v-show="cad_view_mode !== '3d'" class="relative min-w-0 flex-1">
+			<div class="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+				<div v-show="cad_view_mode !== '3d'" class="relative min-h-0 min-w-0 flex-1 overflow-hidden">
 					<ChartCanvas
 						v-if="root_node"
 						ref="canvas"
@@ -2615,7 +2658,7 @@ onBeforeUnmount(() => {
 			</div>
 
 			<!-- Right Inspector Panel (HTML-inspired, 100% frappe-ui) -->
-			<aside v-else class="relative flex w-80 shrink-0 flex-col border-s border-outline-gray-2 bg-surface-base xl:w-[340px]">
+			<aside v-else class="relative flex min-h-0 w-80 shrink-0 flex-col overflow-hidden border-s border-outline-gray-2 bg-surface-base xl:w-[340px]">
 				<div class="absolute -start-3.5 top-1/2 z-20 -translate-y-1/2">
 					<Button
 						icon="lucide-chevrons-right"
@@ -2637,7 +2680,7 @@ onBeforeUnmount(() => {
 
 				<template v-else>
 					<!-- Inspector Header -->
-					<div class="flex items-start gap-2.5 border-b border-outline-gray-2 px-3.5 py-3">
+					<div class="flex shrink-0 items-start gap-2.5 border-b border-outline-gray-2 px-3.5 py-3">
 						<div
 							class="flex size-9 shrink-0 items-center justify-center rounded-5"
 							:class="NODE_META[selected_node.node_type]?.tile || 'bg-surface-gray-2 text-ink-gray-7'"
@@ -2669,12 +2712,12 @@ onBeforeUnmount(() => {
 					</div>
 
 					<!-- Sub-tabs for Sub-BOM and Raw Material -->
-					<div v-if="insp_tabs_for_node.length" class="border-b border-outline-gray-1 px-3.5 py-2">
+					<div v-if="insp_tabs_for_node.length" class="shrink-0 border-b border-outline-gray-1 px-3.5 py-2">
 						<TabButtons v-model="insp_tab" :options="insp_tabs_for_node" :fluid="true" />
 					</div>
 
 					<!-- Inspector Scrollable Sections -->
-					<div class="flex-1 divide-y divide-outline-gray-1 overflow-y-auto px-3.5 py-1 text-xs">
+					<div class="min-h-0 flex-1 divide-y divide-outline-gray-1 overflow-y-auto px-3.5 py-1 text-xs">
 						<!-- FINISHED GOOD -->
 						<template v-if="selected_node.node_type === 'Finished Good'">
 							<!-- Basics -->
@@ -3750,7 +3793,7 @@ onBeforeUnmount(() => {
 					</div>
 
 					<!-- Inspector Footer -->
-					<div class="flex items-center gap-1.5 border-t border-outline-gray-2 px-3.5 py-2.5">
+					<div class="flex shrink-0 items-center gap-1.5 border-t border-outline-gray-2 bg-surface-base px-3.5 py-2.5">
 						<Dropdown v-if="inspector_add_options.length" :options="inspector_add_options">
 							<Button :label="__('Add')" icon-left="lucide-plus" variant="subtle" size="sm" />
 						</Dropdown>
@@ -3780,7 +3823,7 @@ onBeforeUnmount(() => {
 		<!-- Bottom Collapsible & Resizable Drawer -->
 		<section
 			v-if="builder"
-			class="flex shrink-0 flex-col border-t border-outline-gray-2 bg-surface-base"
+			class="relative z-10 flex shrink-0 flex-col border-t border-outline-gray-2 bg-surface-base"
 			:style="{ height: bottom_open ? `${bottom_height}px` : '40px' }"
 		>
 			<!-- Drag-resize handle when open -->
@@ -3890,18 +3933,18 @@ onBeforeUnmount(() => {
 					</div>
 					<List
 						v-else
-						:columns="['minmax(180px,1.5fr)', 'minmax(130px,1.2fr)', '5.5rem', '5rem', '5.5rem', '5.5rem', '6rem', '5.5rem', '5.5rem']"
+						:columns="materials_list_columns"
 						:row-height="44"
 						class="list-row-px-3"
 					>
 						<ListHeader>
 							<ListHeaderCell>{{ __("Item") }}</ListHeaderCell>
 							<ListHeaderCell>{{ __("Used in") }}</ListHeaderCell>
-							<ListHeaderCell class="justify-end">{{ __("Needed") }}</ListHeaderCell>
-							<ListHeaderCell class="justify-end">{{ __("In stock") }}</ListHeaderCell>
-							<ListHeaderCell class="justify-end">{{ __("Short") }}</ListHeaderCell>
-							<ListHeaderCell class="justify-end">{{ __("Rate") }}</ListHeaderCell>
-							<ListHeaderCell class="justify-end">{{ __("Amount") }}</ListHeaderCell>
+							<ListHeaderCell class="justify-end whitespace-nowrap">{{ __("Needed") }}</ListHeaderCell>
+							<ListHeaderCell class="justify-end whitespace-nowrap">{{ __("In stock") }}</ListHeaderCell>
+							<ListHeaderCell class="justify-end whitespace-nowrap">{{ __("Short") }}</ListHeaderCell>
+							<ListHeaderCell class="justify-end whitespace-nowrap">{{ __("Rate") }}</ListHeaderCell>
+							<ListHeaderCell class="justify-end whitespace-nowrap">{{ __("Amount") }}</ListHeaderCell>
 							<ListHeaderCell>{{ __("Status") }}</ListHeaderCell>
 							<ListHeaderCell />
 						</ListHeader>
@@ -3925,15 +3968,15 @@ onBeforeUnmount(() => {
 										{{ (material_used_in[m.item_code]?.labels || []).join(", ") || m.warehouse || "—" }}
 									</span>
 								</ListCell>
-								<ListCell class="justify-end tabular-nums">{{ m.required_qty }} {{ m.stock_uom }}</ListCell>
-								<ListCell class="justify-end tabular-nums">{{ m.is_stock_item === 0 ? "—" : m.net_available_stock }}</ListCell>
-								<ListCell class="justify-end tabular-nums">
+								<ListCell class="justify-end whitespace-nowrap tabular-nums">{{ m.required_qty }} {{ m.stock_uom }}</ListCell>
+								<ListCell class="justify-end whitespace-nowrap tabular-nums">{{ m.is_stock_item === 0 ? "—" : m.net_available_stock }}</ListCell>
+								<ListCell class="justify-end whitespace-nowrap tabular-nums">
 									<span :class="m.shortage_qty > 0 ? 'font-medium text-ink-red-6' : 'text-ink-gray-6'">
 										{{ m.is_stock_item === 0 ? "—" : m.shortage_qty > 0 ? `${m.shortage_qty} ${m.stock_uom || ""}` : 0 }}
 									</span>
 								</ListCell>
-								<ListCell class="justify-end tabular-nums">{{ format_curr(m.unit_price) }}</ListCell>
-								<ListCell class="justify-end font-medium tabular-nums">{{ format_curr(m.total_amount) }}</ListCell>
+								<ListCell class="justify-end whitespace-nowrap tabular-nums">{{ format_curr(m.unit_price) }}</ListCell>
+								<ListCell class="justify-end whitespace-nowrap font-medium tabular-nums">{{ format_curr(m.total_amount) }}</ListCell>
 								<ListCell>
 									<Badge
 										:theme="m.stock_status === 'Sufficient' ? 'green' : m.stock_status === 'Partial Availability' ? 'amber' : 'red'"
@@ -4000,18 +4043,18 @@ onBeforeUnmount(() => {
 
 						<div class="min-w-0 overflow-auto">
 							<List
-								:columns="['minmax(160px,1.4fr)', '4.5rem', '6rem', '6rem', '5.5rem', '6rem', '5.5rem', '6rem']"
+								:columns="cost_list_columns"
 								:row-height="40"
 								class="list-row-px-3"
 							>
 								<ListHeader>
 									<ListHeaderCell>{{ __("Sub-assembly") }}</ListHeaderCell>
-									<ListHeaderCell class="justify-end">{{ __("Qty") }}</ListHeaderCell>
-									<ListHeaderCell class="justify-end">{{ __("Materials") }}</ListHeaderCell>
-									<ListHeaderCell class="justify-end">{{ __("Operations") }}</ListHeaderCell>
-									<ListHeaderCell class="justify-end">{{ __("Recovered") }}</ListHeaderCell>
-									<ListHeaderCell class="justify-end">{{ __("Total") }}</ListHeaderCell>
-									<ListHeaderCell class="justify-end">{{ __("Per unit") }}</ListHeaderCell>
+									<ListHeaderCell class="justify-end whitespace-nowrap">{{ __("Qty") }}</ListHeaderCell>
+									<ListHeaderCell class="justify-end whitespace-nowrap">{{ __("Materials") }}</ListHeaderCell>
+									<ListHeaderCell class="justify-end whitespace-nowrap">{{ __("Operations") }}</ListHeaderCell>
+									<ListHeaderCell class="justify-end whitespace-nowrap">{{ __("Recovered") }}</ListHeaderCell>
+									<ListHeaderCell class="justify-end whitespace-nowrap">{{ __("Total") }}</ListHeaderCell>
+									<ListHeaderCell class="justify-end whitespace-nowrap">{{ __("Per unit") }}</ListHeaderCell>
 									<ListHeaderCell>{{ __("Share") }}</ListHeaderCell>
 								</ListHeader>
 								<ListRows :items="cost_breakdown.rows" row-key="node_id" v-slot="{ item: row, value }">
@@ -4019,14 +4062,14 @@ onBeforeUnmount(() => {
 										<ListCell>
 											<span class="truncate font-medium text-ink-gray-9">{{ row.name }}</span>
 										</ListCell>
-										<ListCell class="justify-end tabular-nums">{{ row.qty }} {{ row.uom }}</ListCell>
-										<ListCell class="justify-end tabular-nums">{{ format_curr(row.materials_cost) }}</ListCell>
-										<ListCell class="justify-end tabular-nums">{{ format_curr(row.operating_cost) }}</ListCell>
-										<ListCell class="justify-end tabular-nums text-ink-green-6">
+										<ListCell class="justify-end whitespace-nowrap tabular-nums">{{ row.qty }} {{ row.uom }}</ListCell>
+										<ListCell class="justify-end whitespace-nowrap tabular-nums">{{ format_curr(row.materials_cost) }}</ListCell>
+										<ListCell class="justify-end whitespace-nowrap tabular-nums">{{ format_curr(row.operating_cost) }}</ListCell>
+										<ListCell class="justify-end whitespace-nowrap tabular-nums text-ink-green-6">
 											{{ row.recovered_cost ? `-${format_curr(row.recovered_cost)}` : "—" }}
 										</ListCell>
-										<ListCell class="justify-end font-semibold tabular-nums">{{ format_curr(row.total_cost) }}</ListCell>
-										<ListCell class="justify-end tabular-nums">{{ format_curr(row.unit_cost) }}</ListCell>
+										<ListCell class="justify-end whitespace-nowrap font-semibold tabular-nums">{{ format_curr(row.total_cost) }}</ListCell>
+										<ListCell class="justify-end whitespace-nowrap tabular-nums">{{ format_curr(row.unit_cost) }}</ListCell>
 										<ListCell>
 											<div class="flex w-full items-center gap-1.5">
 												<Progress :value="row.share_pct" size="sm" class="flex-1" />

@@ -518,7 +518,7 @@ onBeforeUnmount(() => destroy_viewer());
 
 <template>
 	<aside
-		class="flex min-w-0 flex-col self-stretch border-s border-outline-gray-2"
+		class="flex min-h-0 min-w-0 flex-col self-stretch overflow-hidden border-s border-outline-gray-2"
 		:class="viewMode === '3d' ? 'w-full' : 'w-[42%] min-w-[360px]'"
 		style="background-color: #ffffff; opacity: 1;"
 	>
