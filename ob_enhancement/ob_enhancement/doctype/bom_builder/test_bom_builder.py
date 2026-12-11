@@ -963,6 +963,14 @@ class TestBOMBuilder(unittest.TestCase):
 		self.assertEqual(len(suggestions), 1)
 		self.assertEqual(suggestions[0]["node_label"], "Brand New Tag")
 
+		# Unknown Item Code with create_new=0 should throw instead of failing silently
+		self.assertRaises(
+			frappe.ValidationError,
+			create_missing_items,
+			doc.name,
+			mappings=[{"node_id": suggestions[0]["node_id"], "item_code": "_TEST_DOES_NOT_EXIST", "create_new": 0}],
+		)
+
 		created = create_missing_items(
 			doc.name,
 			mappings=[
@@ -971,9 +979,10 @@ class TestBOMBuilder(unittest.TestCase):
 					"item_code": "_TEST_VBB_NEW_TAG",
 					"item_name": "Brand New Tag",
 					"create_new": 1,
-					"stock_uom": "Nos",
 				}
 			],
+			stock_uom="Nos",
 		)
 		self.assertIn("_TEST_VBB_NEW_TAG", created["created_items"])
 		self.assertTrue(frappe.db.exists("Item", "_TEST_VBB_NEW_TAG"))
+		self.assertEqual(suggest_missing_items(doc.name), [])

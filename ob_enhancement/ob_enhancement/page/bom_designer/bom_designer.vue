@@ -84,6 +84,22 @@ const missing_items_uom = ref("Nos");
 const missing_items_rows = ref([]);
 const updating_cost = ref(false);
 
+const wo_dialog_open = ref(false);
+const wo_creating = ref(false);
+const wo_draft = reactive({
+	bom_no: "",
+	item: "",
+	template_item: "",
+	has_variants: false,
+	track_semi_finished_goods: false,
+	qty: 1,
+	use_multi_level_bom: true,
+	company: "",
+	project: "",
+	source_warehouse: "",
+	fg_warehouse: "",
+});
+
 function toggle_left_panel() {
 	left_open.value = !left_open.value;
 	if (left_open.value && is_mobile.value) right_open.value = false;
@@ -981,6 +997,128 @@ function create_material_request(single_mat = null) {
 		return;
 	}
 	frappe.new_doc("Material Request", { material_request_type: "Purchase", company: builder.value?.company || "", items });
+}
+
+async function create_work_order(target_node = null) {
+	const b = builder.value;
+	const bom_no = target_node?.generated_bom || b?.generated_bom;
+	if (!bom_no) {
+		frappe.show_alert({ message: __("Generate a BOM first before creating a Work Order."), indicator: "orange" });
+		return;
+	}
+	const r = await frappe.db.get_value("BOM", bom_no, [
+		"docstatus",
+		"item",
+		"quantity",
+		"company",
+		"project",
+		"is_phantom_bom",
+		"has_variants",
+		"track_semi_finished_goods",
+		"default_source_warehouse",
+		"default_target_warehouse",
+	]);
+	const bom_info = r?.message;
+	if (!bom_info) {
+		frappe.show_alert({ message: __("BOM {0} was not found.", [bom_no]), indicator: "red" });
+		return;
+	}
+	if (Number(bom_info.is_phantom_bom)) {
+		frappe.msgprint({
+			title: __("Phantom BOM"),
+			indicator: "orange",
+			message: __("Phantom BOM {0} cannot be used directly to create a Work Order.", [bom_no]),
+		});
+		return;
+	}
+	if (Number(bom_info.docstatus) !== 1) {
+		frappe.msgprint({
+			title: __("BOM Not Submitted"),
+			indicator: "orange",
+			message: __("Work Orders require a submitted BOM. Submit {0} (or use Generate & Submit) first.", [bom_no]),
+			primary_action: {
+				label: __("Open BOM"),
+				action: () => window.open(`/app/bom/${encodeURIComponent(bom_no)}`, "_blank"),
+			},
+		});
+		return;
+	}
+	const track_sfg = Boolean(Number(bom_info.track_semi_finished_goods));
+	Object.assign(wo_draft, {
+		bom_no,
+		template_item: bom_info.item || target_node?.item_code || b?.finished_good || "",
+		item: Number(bom_info.has_variants) ? "" : (bom_info.item || target_node?.item_code || b?.finished_good || ""),
+		has_variants: Boolean(Number(bom_info.has_variants)),
+		track_semi_finished_goods: track_sfg,
+		qty: Number(target_node?.qty ?? bom_info.quantity ?? b?.quantity) || 1,
+		use_multi_level_bom: !track_sfg,
+		company: bom_info.company || b?.company || "",
+		project: target_node?.project || bom_info.project || b?.project || "",
+		source_warehouse: target_node?.warehouse || bom_info.default_source_warehouse || b?.warehouse || "",
+		fg_warehouse: target_node?.target_warehouse || bom_info.default_target_warehouse || b?.target_warehouse || b?.warehouse || "",
+	});
+	wo_dialog_open.value = true;
+}
+
+let pending_wo_route = null;
+let pending_wo_timer = null;
+
+function flush_wo_route() {
+	if (pending_wo_timer) {
+		clearTimeout(pending_wo_timer);
+		pending_wo_timer = null;
+	}
+	if (pending_wo_route) {
+		const route = pending_wo_route;
+		pending_wo_route = null;
+		frappe.route_options = null;
+		frappe.set_route(...route);
+	}
+}
+
+function on_wo_dialog_after_leave() {
+	flush_wo_route();
+}
+
+async function submit_create_work_order() {
+	if (wo_creating.value) return;
+	if (!wo_draft.item) {
+		frappe.show_alert({ message: __("Select a Variant Item first."), indicator: "orange" });
+		return;
+	}
+	if (!(Number(wo_draft.qty) > 0)) {
+		frappe.show_alert({ message: __("Qty To Manufacture must be greater than 0."), indicator: "orange" });
+		return;
+	}
+	wo_creating.value = true;
+	try {
+		const res = await frappe.xcall("erpnext.manufacturing.doctype.work_order.work_order.make_work_order", {
+			bom_no: wo_draft.bom_no,
+			item: wo_draft.item,
+			qty: Number(wo_draft.qty) || 1,
+			...(wo_draft.company ? { company: wo_draft.company } : {}),
+			...(wo_draft.project ? { project: wo_draft.project } : {}),
+			use_multi_level_bom: wo_draft.track_semi_finished_goods ? false : Boolean(wo_draft.use_multi_level_bom),
+		});
+		if (res) {
+			const doc = frappe.model.sync(res)[0];
+			if (!doc.source_warehouse && wo_draft.source_warehouse) doc.source_warehouse = wo_draft.source_warehouse;
+			if (!doc.fg_warehouse && wo_draft.fg_warehouse) doc.fg_warehouse = wo_draft.fg_warehouse;
+			wo_creating.value = false;
+			pending_wo_route = ["Form", doc.doctype, doc.name];
+			wo_dialog_open.value = false;
+			pending_wo_timer = setTimeout(flush_wo_route, 180);
+		}
+	} finally {
+		wo_creating.value = false;
+	}
+}
+
+function open_bom_explorer(bom_no = null) {
+	const bom = bom_no || builder.value?.generated_bom;
+	if (!bom) return;
+	frappe.route_options = { bom };
+	frappe.set_route("Tree", "BOM");
 }
 
 const valid_parents_for_selected = computed(() => {
@@ -2092,16 +2230,21 @@ async function run_import_design() {
 }
 
 async function open_missing_items_dialog() {
-	if (!builder_name.value) return;
+	if (!builder_name.value || is_locked.value) return;
+	if (dirty.value || active_save_promise) await save_design();
 	missing_items_open.value = true;
 	missing_items_loading.value = true;
 	try {
+		if (!missing_items_group.value) {
+			const res = await frappe.db.get_single_value("Stock Settings", "item_group");
+			if (res) missing_items_group.value = res;
+		}
 		const rows = await frappe.xcall(`${API}.suggest_missing_items`, { builder_name: builder_name.value });
 		missing_items_rows.value = (rows || []).map((r) => ({
 			...r,
 			item_code: r.suggested_item_code || r.node_label,
 			item_name: r.suggested_item_name || r.node_label,
-			stock_uom: r.suggested_stock_uom || r.uom || missing_items_uom.value || "Nos",
+			stock_uom: r.suggested_stock_uom || "",
 			create_new: !r.suggested_item_code,
 			exclude_from_bom: false,
 		}));
@@ -2267,6 +2410,16 @@ const inspector_header_menu = computed(() => {
 			icon: "lucide-file-text",
 			onClick: () => window.open(`/app/bom/${encodeURIComponent(n.generated_bom)}`, "_blank"),
 		});
+		items.push({
+			label: __("Create Work Order"),
+			icon: "lucide-factory",
+			onClick: () => create_work_order(n),
+		});
+		items.push({
+			label: __("BOM Explorer"),
+			icon: "lucide-network",
+			onClick: () => open_bom_explorer(n.generated_bom),
+		});
 	}
 	if (!is_locked.value && n.node_type !== "Finished Good") {
 		items.push({ label: __("Duplicate"), icon: "lucide-copy", onClick: () => duplicate_node(n) });
@@ -2314,6 +2467,15 @@ const PRIMARY_SPLIT_OPTIONS = computed(() => {
 	if (b?.status === "Generated" || (b?.status === "Archived" && !b?.next_revision)) {
 		items.push({ label: __("Create New Revision"), icon: "lucide-git-branch", onClick: () => create_revision() });
 	}
+	if (b?.generated_bom) {
+		items.push({
+			group: __("Production & Analysis"),
+			options: [
+				{ label: __("Create Work Order"), icon: "lucide-factory", onClick: () => create_work_order() },
+				{ label: __("BOM Explorer"), icon: "lucide-network", onClick: () => open_bom_explorer() },
+			],
+		});
+	}
 	if (b?.next_revision) {
 		items.push({ label: __("Open Next Revision ({0})", [b.next_revision]), icon: "lucide-arrow-right", onClick: () => on_select_builder(b.next_revision) });
 	}
@@ -2339,6 +2501,8 @@ const ACTION_ITEMS = computed(() => {
 		items.push({ label: __("Map / Create Missing Items"), icon: "lucide-wand-sparkles", onClick: () => open_missing_items_dialog() });
 	}
 	if (builder.value?.generated_bom) {
+		items.push({ label: __("Create Work Order"), icon: "lucide-factory", onClick: () => create_work_order() });
+		items.push({ label: __("BOM Explorer"), icon: "lucide-network", onClick: () => open_bom_explorer() });
 		items.push({ label: __("Update Generated BOM Cost"), icon: "lucide-refresh-cw", onClick: () => update_bom_cost() });
 		items.push({
 			label: __("Compare BOMs"),
@@ -2511,6 +2675,10 @@ onBeforeUnmount(() => {
 	window.removeEventListener("pointermove", on_pointer_move);
 	window.removeEventListener("pointerup", on_pointer_up);
 	stop_bottom_resize();
+	if (pending_wo_timer) {
+		clearTimeout(pending_wo_timer);
+		pending_wo_timer = null;
+	}
 	frappe.realtime?.off("bom_builder_generation", on_generation_event);
 });
 </script>
@@ -5081,7 +5249,7 @@ onBeforeUnmount(() => {
 				<div v-else-if="!missing_items_rows.length" class="rounded-5 border border-outline-gray-2 p-6 text-center text-xs text-ink-gray-6">
 					{{ __("Every active node already has an ERPNext Item mapped.") }}
 				</div>
-				<div v-else class="max-h-[52vh] divide-y divide-outline-gray-1 overflow-y-auto rounded-5 border border-outline-gray-2">
+				<div v-else class="max-h-[52vh] divide-y divide-outline-gray-1 overflow-y-auto rounded-5 border border-outline-gray-2 pb-16">
 					<div v-for="row in missing_items_rows" :key="row.node_id" class="grid grid-cols-1 gap-2 p-3 sm:grid-cols-[1.2fr_1fr_auto] sm:items-end">
 						<div class="min-w-0">
 							<div class="flex items-center gap-1.5">
@@ -5091,7 +5259,8 @@ onBeforeUnmount(() => {
 							</div>
 							<div v-if="row.description" class="truncate text-2xs text-ink-gray-5">{{ row.description }}</div>
 						</div>
-						<FormControl v-model="row.item_code" type="text" :label="__('Item Code')" :disabled="row.exclude_from_bom" />
+						<FormControl v-if="row.create_new" v-model="row.item_code" type="text" :label="__('New Item Code')" :disabled="row.exclude_from_bom" />
+						<LinkField v-else v-model="row.item_code" doctype="Item" :label="__('Existing Item')" :disabled="row.exclude_from_bom" />
 						<div class="flex flex-wrap items-center gap-3 pb-1">
 							<Switch v-model="row.create_new" :label="__('Create if new')" :disabled="row.exclude_from_bom" />
 							<Switch v-model="row.exclude_from_bom" :label="__('Exclude')" />
@@ -5103,6 +5272,44 @@ onBeforeUnmount(() => {
 				<div class="flex justify-end gap-2">
 					<Button :label="__('Cancel')" variant="subtle" @click="missing_items_open = false" />
 					<Button :label="__('Apply Mappings')" variant="solid" :loading="missing_items_saving" :disabled="!missing_items_rows.length || is_locked" @click="apply_missing_items" />
+				</div>
+			</template>
+		</Dialog>
+
+		<!-- Create Work Order Dialog (matches ERPNext BOM -> Create -> Work Order) -->
+		<Dialog v-model:open="wo_dialog_open" size="sm" @after-leave="on_wo_dialog_after_leave">
+			<template #title>
+				<div>
+					<h3 class="text-lg font-semibold text-ink-gray-9">{{ __("Work Order") }}</h3>
+					<p class="mt-0.5 text-xs text-ink-gray-5">{{ wo_draft.bom_no }}</p>
+				</div>
+			</template>
+			<div class="space-y-3">
+				<LinkField
+					v-if="wo_draft.has_variants"
+					v-model="wo_draft.item"
+					doctype="Item"
+					:filters="{ variant_of: wo_draft.template_item }"
+					:label="__('Variant Item')"
+					:required="true"
+				/>
+				<FormControl
+					v-model="wo_draft.qty"
+					type="number"
+					:label="__('Qty To Manufacture')"
+					:required="true"
+				/>
+				<Switch
+					v-if="!wo_draft.track_semi_finished_goods"
+					v-model="wo_draft.use_multi_level_bom"
+					:label="__('Use Multi-Level BOM')"
+					:description="__('Include materials from nested sub-assemblies in this Work Order')"
+				/>
+			</div>
+			<template #actions>
+				<div class="flex justify-end gap-2">
+					<Button :label="__('Cancel')" variant="subtle" :disabled="wo_creating" @click="wo_dialog_open = false" />
+					<Button :label="__('Create')" :loading-text="__('Creating...')" variant="solid" class="min-w-[92px]" :loading="wo_creating" @click="submit_create_work_order" />
 				</div>
 			</template>
 		</Dialog>

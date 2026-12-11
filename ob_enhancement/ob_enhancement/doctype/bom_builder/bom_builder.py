@@ -1854,7 +1854,7 @@ def suggest_missing_items(builder_name):
 	missing = [
 		n
 		for n in builder.nodes or []
-		if n.node_type in ("Finished Good", "Sub-BOM", "Raw Material")
+		if n.node_type != "Operation"
 		and not n.item_code
 		and not cint(n.get("exclude_from_bom"))
 	]
@@ -1910,10 +1910,18 @@ def create_missing_items(builder_name, mappings, item_group=None, stock_uom="Nos
 	default_group = item_group or frappe.db.get_single_value("Stock Settings", "item_group") or "All Item Groups"
 	default_uom = stock_uom or frappe.db.get_single_value("Stock Settings", "stock_uom") or "Nos"
 
-	codes_needed = [r.get("item_code") for r in rows if r.get("item_code")]
-	existing = get_items_by_code(codes_needed) if codes_needed else {}
 	node_map = {n.node_id: n for n in builder.nodes or []}
+	codes_needed = []
+	for r in rows:
+		n = node_map.get(r.get("node_id"))
+		if not n or cint(r.get("exclude_from_bom")):
+			continue
+		code = (r.get("item_code") or (n.node_label if cint(r.get("create_new", 1)) else "") or "").strip()
+		if code:
+			codes_needed.append(code)
+	existing = get_items_by_code(list(set(codes_needed))) if codes_needed else {}
 	created = []
+	changed = False
 
 	for r in rows:
 		n = node_map.get(r.get("node_id"))
@@ -1921,13 +1929,15 @@ def create_missing_items(builder_name, mappings, item_group=None, stock_uom="Nos
 			continue
 		if cint(r.get("exclude_from_bom")):
 			n.exclude_from_bom = 1
+			changed = True
 			continue
-		code = (r.get("item_code") or n.node_label or "").strip()
+		create_new = cint(r.get("create_new", 1))
+		code = (r.get("item_code") or (n.node_label if create_new else "") or "").strip()
 		if not code:
 			continue
 		if code in existing:
 			item_meta = existing[code]
-		elif cint(r.get("create_new", 1)):
+		elif create_new:
 			frappe.has_permission("Item", "create", throw=True)
 			grp = r.get("item_group") or default_group
 			uom = r.get("stock_uom") or n.uom or default_uom
@@ -1936,13 +1946,20 @@ def create_missing_items(builder_name, mappings, item_group=None, stock_uom="Nos
 			existing[new_code] = item_meta
 			created.append(new_code)
 		else:
-			continue
+			frappe.throw(_("Item {0} does not exist. Select an existing Item or enable 'Create if new'.").format(code))
 		n.item_code = item_meta.name
 		n.uom = n.uom or item_meta.stock_uom
 		n.item_name = frappe.get_cached_value("Item", item_meta.name, "item_name") or n.node_label or item_meta.name
 		if n.node_type == "Finished Good":
 			builder.finished_good = item_meta.name
 			builder.finished_good_name = n.item_name
+		changed = True
+
+	if changed and builder.status in ("Validated", "Approved", "Failed"):
+		builder.status = "Draft"
+		builder.approved_by = None
+		builder.approved_on = None
+		builder.generation_error = ""
 
 	builder.save()
 	graph = get_enriched_graph(builder.name)
